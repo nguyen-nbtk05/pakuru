@@ -146,12 +146,7 @@ pub async fn fetch_thumbnail(
 }
 
 /// Renders an HD native-protocol thumbnail centered inside `area`, preserving aspect ratio.
-pub fn render_thumbnail(
-    area: Rect,
-    buf: &mut Buffer,
-    thumb: &mut ReadyThumbnail,
-    theme: Theme,
-) {
+pub fn render_thumbnail(area: Rect, buf: &mut Buffer, thumb: &mut ReadyThumbnail, theme: Theme) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -268,9 +263,8 @@ mod tests {
 
     #[test]
     fn decodes_in_memory_png_and_renders_via_stateful_protocol() {
-        let img_buf: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_fn(16, 9, |x, y| {
-            Rgb([(x * 15) as u8, (y * 25) as u8, 200])
-        });
+        let img_buf: ImageBuffer<Rgb<u8>, Vec<u8>> =
+            ImageBuffer::from_fn(16, 9, |x, y| Rgb([(x * 15) as u8, (y * 25) as u8, 200]));
         let mut encoded = Vec::new();
         DynamicImage::ImageRgb8(img_buf)
             .write_to(

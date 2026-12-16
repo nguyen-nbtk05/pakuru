@@ -74,7 +74,7 @@ pub enum AppEvent {
         run_id: u64,
         url: String,
         ytdlp: YtDlpSource,
-        result: Result<ProbeOutput, String>,
+        result: Box<Result<ProbeOutput, String>>,
     },
     DownloadStatus {
         run_id: u64,
@@ -689,7 +689,7 @@ impl AppState {
                                 run_id,
                                 url: target_url,
                                 ytdlp: YtDlpSource::System(PathBuf::from("yt-dlp")),
-                                result: Err(err.to_string()),
+                                result: Box::new(Err(err.to_string())),
                             });
                             return;
                         }
@@ -716,7 +716,7 @@ impl AppState {
                 run_id,
                 url: target_url,
                 ytdlp,
-                result,
+                result: Box::new(result),
             });
         }));
     }
@@ -742,7 +742,7 @@ impl AppState {
                     return;
                 }
                 self.ytdlp = Some(ytdlp);
-                match result {
+                match *result {
                     Ok(ProbeOutput::Single { info, info_json }) => {
                         let thumb_url = info.thumbnail.clone();
                         self.choices = build_choices(&info);
@@ -1312,7 +1312,7 @@ mod tests {
             run_id: 0,
             url: app.url.clone(),
             ytdlp: YtDlpSource::System(PathBuf::from("yt-dlp")),
-            result: Ok(ProbeOutput::Playlist(pl)),
+            result: Box::new(Ok(ProbeOutput::Playlist(pl))),
         });
         assert!(matches!(app.phase, Phase::PlaylistPicking(_)));
 

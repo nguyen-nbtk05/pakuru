@@ -252,7 +252,10 @@ mod tests {
         assert_eq!(format_count(842), "842");
         assert_eq!(format_count(12_450), "12.4K");
         assert_eq!(format_count(1_250_000), "1.2M");
-        assert_eq!(format_upload_date("20261216").as_deref(), Some("2026-12-16"));
+        assert_eq!(
+            format_upload_date("20261216").as_deref(),
+            Some("2026-12-16")
+        );
         assert_eq!(format_upload_date("invalid"), None);
     }
 

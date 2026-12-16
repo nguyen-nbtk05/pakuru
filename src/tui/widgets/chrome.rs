@@ -95,7 +95,14 @@ pub fn render_outer_chrome(
     x = write_str(buf, x, top_y, brand_limit, "◈ ", icon_style);
     x = write_str(buf, x, top_y, brand_limit, "PAKURU", name_style);
     if x + version_str.width() as u16 <= brand_limit {
-        x = write_str(buf, x, top_y, brand_limit, &version_str, theme.secondary_style());
+        x = write_str(
+            buf,
+            x,
+            top_y,
+            brand_limit,
+            &version_str,
+            theme.secondary_style(),
+        );
     }
     let brand_x1 = x;
     hit_map.push(
@@ -187,12 +194,7 @@ pub fn render_outer_chrome(
 
 /// Renders quiet pixel-dither corner accents and a sparse peripheral dot-grid
 /// outside `content_safe_rect` when the workspace has comfortable room.
-pub fn render_backdrop(
-    workspace: Rect,
-    content_safe_rect: Rect,
-    buf: &mut Buffer,
-    theme: Theme,
-) {
+pub fn render_backdrop(workspace: Rect, content_safe_rect: Rect, buf: &mut Buffer, theme: Theme) {
     if workspace.width < 56 || workspace.height < 14 {
         return;
     }

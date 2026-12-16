@@ -275,7 +275,10 @@ impl AppState {
             let thumb_box_h = if has_thumb && left_w >= 18 && max_thumb_space >= 6 {
                 let inner_w = left_w.saturating_sub(4);
                 let ideal_rows = ((inner_w as f64) * 9.0 / 32.0).round() as u16;
-                ideal_rows.saturating_add(2).clamp(6, 10).min(max_thumb_space)
+                ideal_rows
+                    .saturating_add(2)
+                    .clamp(6, 10)
+                    .min(max_thumb_space)
             } else {
                 0
             };
@@ -359,8 +362,7 @@ impl AppState {
                 m.main_h + m.opts_h
             }
             Phase::Downloading { .. } => {
-                let show_sparkline =
-                    ws.height >= header_height + 11 && ws.width >= 34;
+                let show_sparkline = ws.height >= header_height + 11 && ws.width >= 34;
                 if show_sparkline { 11 } else { 5 }
             }
             Phase::Done { .. } => {
@@ -601,12 +603,10 @@ impl AppState {
                             .take(3)
                             .collect();
                         let extra_h = u16::from(extra_meta.is_some());
-                        let gap_h = u16::from(
-                            (title_lines.len() as u16 + 2 + extra_h) <= inner.height,
-                        );
+                        let gap_h =
+                            u16::from((title_lines.len() as u16 + 2 + extra_h) <= inner.height);
                         let content_h = title_lines.len() as u16 + gap_h + 1 + extra_h;
-                        let mut ly =
-                            inner.y + inner.height.saturating_sub(content_h) / 2;
+                        let mut ly = inner.y + inner.height.saturating_sub(content_h) / 2;
                         for line in title_lines {
                             if ly >= inner.bottom() {
                                 break;
@@ -754,7 +754,9 @@ impl AppState {
                     return;
                 }
 
-                let bar_total_w = 50u16.min(area.width.saturating_sub(4)).max(16.min(area.width));
+                let bar_total_w = 50u16
+                    .min(area.width.saturating_sub(4))
+                    .max(16.min(area.width));
                 let bar_cells = bar_total_w.saturating_sub(5) as usize;
                 let bar_x = area.x + (area.width.saturating_sub(bar_total_w)) / 2;
                 let sp = spinner_char(self.spinner_tick);
@@ -1481,8 +1483,8 @@ fn render_choice_panel(
             ChoiceKind::Video => "▶ ",
         };
         let left_text = format!("{prefix}{}", choice.primary);
-        let show_right = !choice.meta.is_empty()
-            && (inner.width as usize) >= choice.meta.width() + 14;
+        let show_right =
+            !choice.meta.is_empty() && (inner.width as usize) >= choice.meta.width() + 14;
         let right_text = if show_right { choice.meta.as_str() } else { "" };
         let right_w = if right_text.is_empty() {
             0

@@ -186,10 +186,7 @@ fn estimate_format_bytes(f: &RawFormat, duration_secs: Option<f64>) -> Option<f6
         return Some(size);
     }
     let dur = duration_secs?;
-    let kbps = f
-        .tbr
-        .or(f.abr)
-        .filter(|&b| b.is_finite() && b > 0.0)?;
+    let kbps = f.tbr.or(f.abr).filter(|&b| b.is_finite() && b > 0.0)?;
     Some(kbps * 125.0 * dur)
 }
 

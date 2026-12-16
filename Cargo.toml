@@ -1,6 +1,6 @@
 [package]
 name = "pakuru"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Pakuru any video from YouTube, X, Instagram, Threads & 1800+ sites — Right from your terminal. Paste. Pakuru. Done!"
 license = "MIT"
@@ -20,7 +20,9 @@ dirs = "6"
 fastrand = "2"
 flate2 = "1"
 futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ratatui = "0.30"
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -154,6 +154,38 @@ impl Theme {
         self.accent_style().add_modifier(Modifier::BOLD)
     }
 
+    /// Subtle style for outer workspace border chrome.
+    pub fn frame_border_style(self) -> Style {
+        match self.mode {
+            ThemeMode::Auto => Style::default()
+                .fg(self.accent_mid)
+                .bg(self.background)
+                .add_modifier(Modifier::DIM),
+            ThemeMode::Light => Style::default()
+                .fg(Color::Rgb(164, 194, 198))
+                .bg(self.background),
+            ThemeMode::Dark => Style::default()
+                .fg(Color::Rgb(68, 84, 88))
+                .bg(self.background),
+        }
+    }
+
+    /// Whisper-quiet style for peripheral pixel-dither & dot-grid background accents.
+    pub fn decor_style(self) -> Style {
+        match self.mode {
+            ThemeMode::Auto => Style::default()
+                .fg(self.accent_soft)
+                .bg(self.background)
+                .add_modifier(Modifier::DIM),
+            ThemeMode::Light => Style::default()
+                .fg(Color::Rgb(210, 232, 234))
+                .bg(self.background),
+            ThemeMode::Dark => Style::default()
+                .fg(Color::Rgb(46, 58, 62))
+                .bg(self.background),
+        }
+    }
+
     pub fn success_style(self) -> Style {
         Style::default()
             .fg(self.success)

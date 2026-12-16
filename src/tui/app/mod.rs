@@ -1,10 +1,12 @@
 mod input;
 mod view;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ratatui_image::picker::Picker;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -29,6 +31,9 @@ use crate::tui::hit_map::{ClickAction, HitMap};
 use crate::tui::widgets::logo::LogoAnimator;
 use crate::tui::widgets::playlist_picker::PlaylistPickerState;
 use crate::tui::widgets::text_input::TextInputState;
+use crate::tui::widgets::thumbnail::{ReadyThumbnail, ThumbnailState, fetch_thumbnail};
+
+const SPEED_HISTORY_CAP: usize = 64;
 
 const SPINNER_INTERVAL: Duration = Duration::from_millis(80);
 const ANIM_FRAME_INTERVAL: Duration = Duration::from_millis(33);
@@ -96,6 +101,10 @@ pub enum AppEvent {
         message: String,
         is_error: bool,
     },
+    ThumbnailLoaded {
+        thumb_id: u64,
+        image: Option<Box<ReadyThumbnail>>,
+    },
 }
 
 #[derive(Debug)]
@@ -150,6 +159,10 @@ pub struct AppState {
     pub playlist_backup: Option<PlaylistPickerState>,
     pub pending_entries: Vec<PlaylistEntry>,
     pub choices: Vec<DownloadChoice>,
+    pub image_picker: Option<Picker>,
+    pub thumbnail: ThumbnailState,
+    pub speed_samples: VecDeque<u64>,
+    pub peak_speed: f64,
     pub phase: Phase,
     pub logo: LogoAnimator,
     pub hit_map: HitMap,
@@ -167,11 +180,18 @@ pub struct AppState {
     active_run_id: u64,
     active_cancel: Option<CancellationToken>,
     active_task: Option<JoinHandle<()>>,
+    thumb_id: u64,
+    thumb_cancel: Option<CancellationToken>,
+    thumb_task: Option<JoinHandle<()>>,
     tx: mpsc::UnboundedSender<AppEvent>,
 }
 
 impl AppState {
-    pub fn new(config: TuiLaunchConfig, tx: mpsc::UnboundedSender<AppEvent>) -> Self {
+    pub fn new(
+        config: TuiLaunchConfig,
+        tx: mpsc::UnboundedSender<AppEvent>,
+        image_picker: Option<Picker>,
+    ) -> Self {
         let history = load_history();
         let has_initial = config
             .initial_url
@@ -209,6 +229,10 @@ impl AppState {
             playlist_backup: None,
             pending_entries: Vec::new(),
             choices: Vec::new(),
+            image_picker,
+            thumbnail: ThumbnailState::None,
+            speed_samples: VecDeque::with_capacity(SPEED_HISTORY_CAP),
+            peak_speed: 0.0,
             phase: if has_initial {
                 Phase::Probing {
                     status: "warming up…".to_string(),
@@ -232,6 +256,9 @@ impl AppState {
             active_run_id: 0,
             active_cancel: None,
             active_task: None,
+            thumb_id: 0,
+            thumb_cancel: None,
+            thumb_task: None,
             tx,
         };
 
@@ -461,10 +488,12 @@ impl AppState {
             }
         }
 
+        let thumb_loading = matches!(self.phase, Phase::Picking { .. })
+            && matches!(self.thumbnail, ThumbnailState::Loading);
         let spinner_active = matches!(
             self.phase,
             Phase::Probing { .. } | Phase::Downloading { .. }
-        );
+        ) || thumb_loading;
         if spinner_active {
             let since = now.saturating_duration_since(self.last_spinner_step);
             if since >= SPINNER_INTERVAL {
@@ -487,6 +516,7 @@ impl AppState {
             && (lerp_active
                 || shimmer_active
                 || stagger_active
+                || thumb_loading
                 || self.is_done_pulsing(now)
                 || self.is_error_flashing(now))
         {
@@ -510,15 +540,63 @@ impl AppState {
         }
     }
 
+    pub fn cancel_thumbnail(&mut self) {
+        self.thumb_id = self.thumb_id.wrapping_add(1);
+        if let Some(cancel) = self.thumb_cancel.take() {
+            cancel.cancel();
+        }
+        self.thumbnail = ThumbnailState::None;
+    }
+
+    fn start_thumbnail_fetch(&mut self, url: Option<String>) {
+        self.cancel_thumbnail();
+        let Some(picker) = self.image_picker.clone() else {
+            return;
+        };
+        let Some(url) = url.filter(|u| !u.trim().is_empty()) else {
+            return;
+        };
+        let thumb_id = self.thumb_id;
+        let cancel = CancellationToken::new();
+        self.thumb_cancel = Some(cancel.clone());
+        self.thumbnail = ThumbnailState::Loading;
+        let tx = self.tx.clone();
+        self.thumb_task = Some(tokio::spawn(async move {
+            let image = fetch_thumbnail(url, picker, cancel.clone())
+                .await
+                .map(Box::new);
+            if !cancel.is_cancelled() {
+                let _ = tx.send(AppEvent::ThumbnailLoaded { thumb_id, image });
+            }
+        }));
+    }
+
+    fn record_speed_sample(&mut self, speed: Option<f64>) {
+        if let Some(s) = speed.filter(|v| v.is_finite() && *v >= 0.0) {
+            if self.speed_samples.len() >= SPEED_HISTORY_CAP {
+                self.speed_samples.pop_front();
+            }
+            self.speed_samples.push_back(s.round() as u64);
+            if s > self.peak_speed {
+                self.peak_speed = s;
+            }
+        }
+    }
+
     pub async fn shutdown(&mut self) {
         self.cancel_background();
+        self.cancel_thumbnail();
         if let Some(handle) = self.active_task.take() {
             let _ = tokio::time::timeout(Duration::from_millis(350), handle).await;
+        }
+        if let Some(handle) = self.thumb_task.take() {
+            let _ = tokio::time::timeout(Duration::from_millis(150), handle).await;
         }
     }
 
     pub fn reset_to_input(&mut self) {
         self.cancel_background();
+        self.cancel_thumbnail();
         self.url.clear();
         self.url_input.clear();
         self.platform = None;
@@ -527,6 +605,8 @@ impl AppState {
         self.playlist_backup = None;
         self.pending_entries.clear();
         self.choices.clear();
+        self.speed_samples.clear();
+        self.peak_speed = 0.0;
         self.clip_editing = false;
         self.clip_error = None;
         self.hovered_action = None;
@@ -559,6 +639,7 @@ impl AppState {
 
     pub fn start_probe(&mut self, target_url: String, override_mode: Option<ProbeMode>) {
         self.cancel_background();
+        self.cancel_thumbnail();
         let run_id = self.active_run_id;
         let cancel = CancellationToken::new();
         self.active_cancel = Some(cancel.clone());
@@ -663,6 +744,7 @@ impl AppState {
                 self.ytdlp = Some(ytdlp);
                 match result {
                     Ok(ProbeOutput::Single { info, info_json }) => {
+                        let thumb_url = info.thumbnail.clone();
                         self.choices = build_choices(&info);
                         self.video_info = Some(info);
                         self.info_json = info_json.map(Arc::new);
@@ -673,6 +755,7 @@ impl AppState {
                         self.hovered_action = None;
                         self.list_entered_at = Instant::now();
                         self.phase = Phase::Picking { highlight: 0 };
+                        self.start_thumbnail_fetch(thumb_url);
                     }
                     Ok(ProbeOutput::Playlist(playlist)) => {
                         let hybrid = !self.force_no_playlist && is_hybrid_video_playlist_url(&url);
@@ -723,6 +806,8 @@ impl AppState {
                     *refreshing = false;
                     *status_override = None;
                     self.displayed_progress = 0.0;
+                    self.speed_samples.clear();
+                    self.peak_speed = 0.0;
                 }
             }
             AppEvent::DownloadProgress { run_id, event } => {
@@ -737,8 +822,10 @@ impl AppState {
                     *status_override = None;
                     match event {
                         DownloadEvent::Progress(p) => {
+                            let speed = p.speed;
                             *progress = Some(p);
                             *processing = false;
+                            self.record_speed_sample(speed);
                         }
                         DownloadEvent::Processing => {
                             *processing = true;
@@ -759,6 +846,8 @@ impl AppState {
                     *processing = false;
                     *refreshing = true;
                     self.displayed_progress = 0.0;
+                    self.speed_samples.clear();
+                    self.peak_speed = 0.0;
                 }
             }
             AppEvent::DownloadFinished { run_id, result } => {
@@ -783,6 +872,14 @@ impl AppState {
             }
             AppEvent::Toast { message, is_error } => {
                 self.set_toast(message, is_error);
+            }
+            AppEvent::ThumbnailLoaded { thumb_id, image } => {
+                if thumb_id == self.thumb_id {
+                    self.thumbnail = match image {
+                        Some(img) => ThumbnailState::Ready(img),
+                        None => ThumbnailState::Failed,
+                    };
+                }
             }
         }
     }
@@ -836,6 +933,8 @@ impl AppState {
         self.clip_error = None;
         self.hovered_action = None;
         self.displayed_progress = 0.0;
+        self.speed_samples.clear();
+        self.peak_speed = 0.0;
         self.last_anim_step = Instant::now();
 
         let is_playlist_batch = !self.pending_entries.is_empty();
@@ -1037,6 +1136,7 @@ mod tests {
                 persist_prefs: false,
             },
             tx,
+            None,
         );
         (app, rx)
     }
@@ -1105,6 +1205,9 @@ mod tests {
             duration: Some(125.0),
             webpage_url: None,
             extractor_key: None,
+            thumbnail: None,
+            view_count: None,
+            upload_date: None,
             formats: Some(vec![RawFormat {
                 format_id: "137".into(),
                 ext: Some("mp4".into()),
@@ -1285,6 +1388,9 @@ mod tests {
             duration: Some(90.0),
             webpage_url: None,
             extractor_key: None,
+            thumbnail: None,
+            view_count: None,
+            upload_date: None,
             formats: Some(vec![
                 RawFormat {
                     format_id: "137".into(),
@@ -1414,5 +1520,119 @@ mod tests {
         assert!(has_target(&app, ClickAction::CycleCookies));
         assert!(err_screen.contains("Need sign-in?"));
         assert!(err_screen.contains("Browser login"));
+    }
+
+    #[test]
+    fn renders_outer_frame_preview_thumbnail_and_speed_sparkline() {
+        let (mut app, _rx) = make_app();
+        let buf_text = |buf: &Buffer| -> String {
+            (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        // 1. Input screen: outer frame + top bar (left brand, right out_dir) + bottom bar
+        let input_buf = render_at(&mut app, 100, 30);
+        let top_row: String = (0..100).map(|x| input_buf[(x, 0)].symbol()).collect();
+        assert!(top_row.starts_with("╭─ ◈ PAKURU v"));
+        assert!(top_row.contains("/tmp/pakuru-test"));
+        assert!(top_row.ends_with("─╮"));
+        assert_eq!(input_buf[(0, 29)].symbol(), "╰");
+        assert_eq!(input_buf[(99, 29)].symbol(), "╯");
+        assert_eq!(input_buf[(0, 27)].symbol(), "├");
+        assert_eq!(app.hit_map.hit_test(5, 0), Some(ClickAction::GoHome));
+
+        // 2. Picking without native graphics (e.g. Ptyxis): shows Video card, no Preview mosaic
+        let info = VideoInfo {
+            title: "Pixel Art Showcase".into(),
+            uploader: Some("Artist".into()),
+            duration: Some(17.0),
+            webpage_url: None,
+            extractor_key: None,
+            thumbnail: Some("https://img.example.com/thumb.jpg".into()),
+            view_count: Some(12_450),
+            upload_date: Some("20261216".into()),
+            formats: Some(vec![RawFormat {
+                format_id: "hls-2176".into(),
+                ext: Some("mp4".into()),
+                vcodec: Some("avc1.640020".into()),
+                acodec: Some("mp4a.40.2".into()),
+                height: Some(1080),
+                width: Some(1920),
+                abr: None,
+                tbr: Some(2176.0),
+                filesize: None,
+                filesize_approx: None,
+                fps: Some(30.0),
+            }]),
+        };
+        app.platform = Some(detect_platform("https://x.com/artist/status/1"));
+        app.choices = build_choices(&info);
+        app.video_info = Some(info);
+        app.phase = Phase::Picking { highlight: 0 };
+
+        let card_buf = render_at(&mut app, 100, 30);
+        let card_text = buf_text(&card_buf);
+        assert!(card_text.contains("Pick format"));
+        assert!(card_text.contains("Video"));
+        assert!(!card_text.contains("Preview"));
+        assert!(card_text.contains("H.264"));
+        assert!(card_text.contains("12.4K views"));
+        assert!(card_text.contains("2026-12-16"));
+
+        // 2b. Picking screen with native graphics protocol (Sixel/Kitty): shows HD Preview panel
+        let mut picker = Picker::halfblocks();
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Sixel);
+        let dyn_img = image::DynamicImage::new_rgb8(32, 18);
+        app.thumbnail = ThumbnailState::Ready(Box::new(ReadyThumbnail {
+            protocol: picker.new_resize_protocol(dyn_img),
+        }));
+        let pick_buf = render_at(&mut app, 100, 30);
+        let pick_text = buf_text(&pick_buf);
+        assert!(pick_text.contains("Preview"));
+        assert!(pick_text.contains("H.264"));
+
+        // 3. Downloading screen: live speed sparkline panel
+        app.phase = Phase::Downloading {
+            choice: app.choices[0].clone(),
+            video_index: 0,
+            video_total: 1,
+            video_title: "Pixel Art Showcase".into(),
+            progress: None,
+            processing: false,
+            refreshing: false,
+            status_override: None,
+        };
+        for speed in [500_000.0, 1_200_000.0, 2_400_000.0, 1_800_000.0] {
+            app.handle_app_event(AppEvent::DownloadProgress {
+                run_id: app.active_run_id,
+                event: DownloadEvent::Progress(DownloadProgress {
+                    downloaded_bytes: 2_000_000.0,
+                    total_bytes: Some(4_500_000.0),
+                    speed: Some(speed),
+                    eta: Some(2.0),
+                    part: 0,
+                    total_parts: 1,
+                }),
+            });
+        }
+        assert_eq!(app.speed_samples.len(), 4);
+        assert!(app.peak_speed >= 2_400_000.0);
+        app.next_tick_delay(Instant::now());
+
+        let dl_buf = render_at(&mut app, 100, 30);
+        let dl_text = buf_text(&dl_buf);
+        assert!(dl_text.contains("Speed"));
+        assert!(dl_text.contains("peak"));
+        assert!(
+            ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+                .iter()
+                .any(|bar| dl_text.contains(bar))
+        );
     }
 }

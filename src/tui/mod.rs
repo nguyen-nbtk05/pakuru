@@ -21,6 +21,7 @@ use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
 use crate::tui::app::{AppEvent, AppState, TuiLaunchConfig, TuiOutcome};
+use crate::tui::widgets::thumbnail::detect_graphics_picker;
 
 struct TerminalGuard {
     active: bool,
@@ -71,6 +72,9 @@ pub async fn run_tui(config: TuiLaunchConfig) -> Result<TuiOutcome> {
         );
     }
 
+    // Probe terminal graphics protocol (Kitty / Sixel / iTerm2) before raw mode & event reader.
+    let image_picker = detect_graphics_picker();
+
     install_panic_hook();
     let _guard = TerminalGuard::enter()?;
 
@@ -79,7 +83,7 @@ pub async fn run_tui(config: TuiLaunchConfig) -> Result<TuiOutcome> {
     terminal.clear()?;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
-    let mut app = AppState::new(config, tx);
+    let mut app = AppState::new(config, tx, image_picker);
 
     let mut events = EventStream::new();
 

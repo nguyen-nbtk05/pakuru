@@ -66,6 +66,8 @@ pub fn build_choices(info: &VideoInfo) -> Vec<DownloadChoice> {
     let formats = info.formats.as_deref().unwrap_or(&[]);
     let mut choices = Vec::new();
 
+    let duration = info.duration.filter(|&d| d.is_finite() && d > 0.0);
+
     let best_audio = formats
         .iter()
         .filter(|f| {
@@ -77,7 +79,7 @@ pub fn build_choices(info: &VideoInfo) -> Vec<DownloadChoice> {
             let rhs = b.abr.or(b.tbr).unwrap_or(0.0);
             lhs.total_cmp(&rhs)
         });
-    let audio_size = best_audio.and_then(|a| a.filesize.or(a.filesize_approx));
+    let audio_size = best_audio.and_then(|a| estimate_format_bytes(a, duration));
 
     let videos: Vec<&RawFormat> = formats
         .iter()
@@ -106,23 +108,41 @@ pub fn build_choices(info: &VideoInfo) -> Vec<DownloadChoice> {
         };
 
         let muxed = best.acodec.as_deref().is_some_and(|a| a != "none");
-        let v_size = best.filesize.or(best.filesize_approx).unwrap_or(0.0);
+        let v_size = estimate_format_bytes(best, duration).unwrap_or(0.0);
         let size = v_size
             + if muxed {
                 0.0
             } else {
                 audio_size.unwrap_or(0.0)
             };
-        let meta = if size > 0.0 {
-            format!("~{}", format_bytes(size))
+        let size_str = if size > 0.0 {
+            let formatted = format_bytes(size);
+            if formatted.is_empty() {
+                None
+            } else {
+                Some(format!("~{formatted}"))
+            }
         } else {
-            String::new()
+            None
         };
         let fps_tag = best
             .fps
             .filter(|&f| f >= 50.0)
             .map(|f| format!("{}", f.round() as u32))
             .unwrap_or_default();
+        let codec_or_fps = short_video_codec(best.vcodec.as_deref())
+            .map(str::to_string)
+            .or_else(|| {
+                best.fps
+                    .filter(|&f| (15.0..50.0).contains(&f))
+                    .map(|f| format!("{}fps", f.round() as u32))
+            });
+        let meta = match (size_str, codec_or_fps) {
+            (Some(sz), Some(tag)) => format!("{sz} · {tag}"),
+            (Some(sz), None) => sz,
+            (None, Some(tag)) => tag,
+            (None, None) => String::new(),
+        };
         let primary = format!("{height}p{fps_tag} · MP4");
         let label = if meta.is_empty() {
             primary.clone()
@@ -148,10 +168,48 @@ pub fn build_choices(info: &VideoInfo) -> Vec<DownloadChoice> {
         choices.push(best_video_choice());
     }
 
-    let audio_size_formatted = audio_size.map(format_bytes).filter(|s| !s.is_empty());
+    let audio_size_formatted = audio_size
+        .or_else(|| duration.map(|d| 192.0 * 125.0 * d))
+        .map(format_bytes)
+        .filter(|s| !s.is_empty());
     choices.push(mp3_audio_choice(audio_size_formatted.as_deref()));
 
     choices
+}
+
+fn estimate_format_bytes(f: &RawFormat, duration_secs: Option<f64>) -> Option<f64> {
+    if let Some(size) = f
+        .filesize
+        .or(f.filesize_approx)
+        .filter(|&s| s.is_finite() && s > 0.0)
+    {
+        return Some(size);
+    }
+    let dur = duration_secs?;
+    let kbps = f
+        .tbr
+        .or(f.abr)
+        .filter(|&b| b.is_finite() && b > 0.0)?;
+    Some(kbps * 125.0 * dur)
+}
+
+fn short_video_codec(vcodec: Option<&str>) -> Option<&'static str> {
+    let raw = vcodec?.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("avc") || lower.contains("h264") || lower.contains("264") {
+        Some("H.264")
+    } else if lower.starts_with("vp09") || lower.starts_with("vp9") {
+        Some("VP9")
+    } else if lower.starts_with("av01") || lower.starts_with("av1") {
+        Some("AV1")
+    } else if lower.starts_with("hev") || lower.starts_with("hvc") || lower.contains("265") {
+        Some("HEVC")
+    } else {
+        None
+    }
 }
 
 /// Builds standard resolution choices shared across multiple playlist videos.
@@ -200,6 +258,9 @@ mod tests {
             duration: Some(120.0),
             webpage_url: None,
             extractor_key: None,
+            thumbnail: None,
+            view_count: None,
+            upload_date: None,
             formats: Some(vec![
                 RawFormat {
                     format_id: "140".into(),
@@ -247,8 +308,10 @@ mod tests {
         assert_eq!(choices.len(), 3);
         assert_eq!(choices[0].primary, "1080p60 · MP4");
         assert!(choices[0].meta.starts_with('~'));
+        assert!(choices[0].meta.contains("H.264"));
         assert!(choices[0].label.starts_with("1080p60 · MP4 · ~"));
         assert_eq!(choices[1].primary, "720p · MP4");
+        assert!(choices[1].meta.contains("VP9"));
         assert!(choices[1].label.starts_with("720p · MP4 · ~"));
         assert_eq!(choices[2].primary, "Audio only · MP3");
         assert!(choices[2].label.starts_with("Audio only · MP3 · ~"));
@@ -260,12 +323,48 @@ mod tests {
             duration: None,
             webpage_url: None,
             extractor_key: None,
+            thumbnail: None,
+            view_count: None,
+            upload_date: None,
             formats: None,
         };
         let fallback = build_choices(&empty);
         assert_eq!(fallback.len(), 2);
         assert_eq!(fallback[0].label, "Best available · MP4");
         assert_eq!(fallback[1].label, "Audio only · MP3");
+    }
+
+    #[test]
+    fn estimates_filesize_from_bitrate_and_duration_when_missing() {
+        let info = VideoInfo {
+            title: "X Clip".into(),
+            uploader: Some("Artist".into()),
+            duration: Some(17.0),
+            webpage_url: None,
+            extractor_key: None,
+            thumbnail: None,
+            view_count: None,
+            upload_date: None,
+            formats: Some(vec![RawFormat {
+                format_id: "hls-2176".into(),
+                ext: Some("mp4".into()),
+                vcodec: Some("avc1.640020".into()),
+                acodec: Some("mp4a.40.2".into()),
+                height: Some(1080),
+                width: Some(1920),
+                abr: None,
+                tbr: Some(2176.0),
+                filesize: None,
+                filesize_approx: None,
+                fps: Some(30.0),
+            }]),
+        };
+
+        let choices = build_choices(&info);
+        assert_eq!(choices[0].primary, "1080p · MP4");
+        assert!(choices[0].meta.starts_with("~4.4 MB"));
+        assert!(choices[0].meta.ends_with("H.264"));
+        assert!(choices[1].meta.starts_with('~'));
     }
 
     #[test]

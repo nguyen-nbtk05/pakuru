@@ -11,7 +11,7 @@ use super::{CancelledError, TempInfoJson};
 use crate::core::options::CookieBrowser;
 use crate::core::platforms::is_probably_url;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct VideoInfo {
     #[serde(default)]
     pub title: String,
@@ -19,7 +19,20 @@ pub struct VideoInfo {
     pub duration: Option<f64>,
     pub webpage_url: Option<String>,
     pub extractor_key: Option<String>,
+    #[serde(default)]
+    pub thumbnail: Option<String>,
+    #[serde(default)]
+    pub view_count: Option<u64>,
+    #[serde(default)]
+    pub upload_date: Option<String>,
     pub formats: Option<Vec<RawFormat>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawThumbnail {
+    url: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -81,6 +94,10 @@ struct RawProbePayload {
     webpage_url: Option<String>,
     extractor_key: Option<String>,
     duration: Option<f64>,
+    thumbnail: Option<String>,
+    thumbnails: Option<Vec<RawThumbnail>>,
+    view_count: Option<u64>,
+    upload_date: Option<String>,
     formats: Option<Vec<RawFormat>>,
     #[serde(default)]
     entries: Vec<Option<RawPlaylistEntry>>,
@@ -97,6 +114,10 @@ struct RawPlaylistEntry {
     uploader: Option<String>,
     channel: Option<String>,
     duration: Option<f64>,
+    thumbnail: Option<String>,
+    thumbnails: Option<Vec<RawThumbnail>>,
+    view_count: Option<u64>,
+    upload_date: Option<String>,
     formats: Option<Vec<RawFormat>>,
 }
 
@@ -138,8 +159,7 @@ pub async fn probe(
             append_cookie_args(&mut single_args, cookies_browser);
             single_args.push(&entry_url);
             let single_stdout = run_ytdlp_json(ytdlp, &single_args, cancel).await?;
-            let info: VideoInfo = serde_json::from_str(&single_stdout)
-                .map_err(|_| anyhow!("Could not parse video info from yt-dlp."))?;
+            let info = parse_single_video_info(&single_stdout)?;
             let info_json = Some(TempInfoJson::write_new(&single_stdout)?);
             Ok(ProbeOutput::Single { info, info_json })
         }
@@ -185,17 +205,38 @@ async fn run_ytdlp_json(ytdlp: &Path, args: &[&str], cancel: &CancellationToken)
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+fn parse_single_video_info(raw_json: &str) -> Result<VideoInfo> {
+    let payload: RawProbePayload = serde_json::from_str(raw_json)
+        .map_err(|_| anyhow!("Could not parse video info from yt-dlp."))?;
+    let thumbnail = pick_best_thumbnail(payload.thumbnail, payload.thumbnails.as_deref());
+    Ok(VideoInfo {
+        title: payload.title.unwrap_or_default(),
+        uploader: payload.uploader.or(payload.channel),
+        duration: payload.duration,
+        webpage_url: payload.webpage_url,
+        extractor_key: payload.extractor_key,
+        thumbnail,
+        view_count: payload.view_count,
+        upload_date: payload.upload_date,
+        formats: payload.formats,
+    })
+}
+
 fn parse_probe_payload(raw_json: &str, original_url: &str) -> Result<ParsedProbe> {
     let payload: RawProbePayload = serde_json::from_str(raw_json)
         .map_err(|_| anyhow!("Could not parse video info from yt-dlp."))?;
 
     if payload.kind.as_deref() != Some("playlist") {
+        let thumbnail = pick_best_thumbnail(payload.thumbnail, payload.thumbnails.as_deref());
         return Ok(ParsedProbe::Single(VideoInfo {
             title: payload.title.unwrap_or_default(),
             uploader: payload.uploader.or(payload.channel),
             duration: payload.duration,
             webpage_url: payload.webpage_url,
             extractor_key: payload.extractor_key,
+            thumbnail,
+            view_count: payload.view_count,
+            upload_date: payload.upload_date,
             formats: payload.formats,
         }));
     }
@@ -227,12 +268,22 @@ fn parse_probe_payload(raw_json: &str, original_url: &str) -> Result<ParsedProbe
     if valid_entries.len() == 1 {
         let (_, entry) = valid_entries.into_iter().next().unwrap();
         if entry.formats.as_ref().is_some_and(|f| !f.is_empty()) {
+            let thumbnail = pick_best_thumbnail(
+                entry.thumbnail.or(payload.thumbnail),
+                entry
+                    .thumbnails
+                    .as_deref()
+                    .or(payload.thumbnails.as_deref()),
+            );
             return Ok(ParsedProbe::Single(VideoInfo {
                 title: entry.title.or(payload.title).unwrap_or_default(),
                 uploader: entry.uploader.or(entry.channel).or(parent_uploader),
                 duration: entry.duration.or(payload.duration),
                 webpage_url: entry.webpage_url.or(Some(parent_url)),
                 extractor_key: entry.extractor_key.or(payload.extractor_key),
+                thumbnail,
+                view_count: entry.view_count.or(payload.view_count),
+                upload_date: entry.upload_date.or(payload.upload_date),
                 formats: entry.formats,
             }));
         }
@@ -309,6 +360,56 @@ fn resolve_entry_target(
     None
 }
 
+/// Picks a moderately sized, easily decodable thumbnail URL for terminal preview rendering.
+fn pick_best_thumbnail(
+    primary: Option<String>,
+    thumbnails: Option<&[RawThumbnail]>,
+) -> Option<String> {
+    const TARGET_WIDTH: i32 = 640;
+
+    let best_from_list = thumbnails.and_then(|list| {
+        list.iter()
+            .filter_map(|t| {
+                let url = t.url.as_deref()?.trim();
+                if !is_probably_url(url) {
+                    return None;
+                }
+                let lower = url.to_ascii_lowercase();
+                let path = lower.split('?').next().unwrap_or(&lower);
+                if path.ends_with(".avif") || path.ends_with(".svg") {
+                    return None;
+                }
+                let ext_bonus: i32 = if path.ends_with(".jpg")
+                    || path.ends_with(".jpeg")
+                    || path.ends_with(".png")
+                {
+                    40
+                } else if path.ends_with(".webp") {
+                    20
+                } else {
+                    0
+                };
+                let size_score: i32 = match t.width.or(t.height) {
+                    Some(w) if (160..=960).contains(&w) => 1000 - (w as i32 - TARGET_WIDTH).abs(),
+                    Some(w) if w > 960 => 500 - ((w as i32 - 960) / 8).min(450),
+                    Some(w) if w > 0 => 200 + w as i32,
+                    _ => 300,
+                };
+                Some((size_score + ext_bonus, url.to_string()))
+            })
+            .max_by_key(|(score, _)| *score)
+            .map(|(_, url)| url)
+    });
+
+    if best_from_list.is_some() {
+        return best_from_list;
+    }
+
+    primary
+        .map(|s| s.trim().to_string())
+        .filter(|s| is_probably_url(s))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,6 +467,36 @@ mod tests {
                 assert_eq!(pl.entries[1].playlist_item, Some(2));
             }
             other => panic!("expected playlist, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn picks_best_thumbnail_and_parses_video_metadata() {
+        let single_json = r#"{
+            "title": "Pixel Art Demo",
+            "uploader": "Artist",
+            "duration": 17.0,
+            "view_count": 12450,
+            "upload_date": "20261216",
+            "thumbnail": "https://img.example.com/huge-4k.jpg",
+            "thumbnails": [
+                {"url": "https://img.example.com/tiny.jpg", "width": 64, "height": 36},
+                {"url": "https://img.example.com/good.jpg", "width": 480, "height": 270},
+                {"url": "https://img.example.com/unsupported.avif", "width": 480, "height": 270},
+                {"url": "https://img.example.com/huge.jpg", "width": 1920, "height": 1080}
+            ]
+        }"#;
+
+        match parse_probe_payload(single_json, "https://x.com/user/status/1").unwrap() {
+            ParsedProbe::Single(info) => {
+                assert_eq!(
+                    info.thumbnail.as_deref(),
+                    Some("https://img.example.com/good.jpg")
+                );
+                assert_eq!(info.view_count, Some(12_450));
+                assert_eq!(info.upload_date.as_deref(), Some("20261216"));
+            }
+            other => panic!("expected single video, got {other:?}"),
         }
     }
 }

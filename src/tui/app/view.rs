@@ -3,17 +3,22 @@ use std::time::Instant;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use ratatui::widgets::{Sparkline, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::{AppState, Phase};
 use crate::core::format::{
-    format_bytes, format_duration, format_eta, format_speed, shorten_path, truncate, wrap_text,
+    format_bytes, format_count, format_duration, format_eta, format_speed, format_upload_date,
+    shorten_path, truncate, wrap_text,
 };
 use crate::core::options::CookieBrowser;
 use crate::core::platforms::{detect_platform, is_probably_url};
 use crate::core::theme::Theme;
 use crate::engine::ytdlp::{ChoiceKind, DownloadChoice, DownloadProgress};
 use crate::tui::hit_map::{ClickAction, HitMap};
+use crate::tui::widgets::chrome::{
+    BreadcrumbStep, ChromeOpts, render_backdrop, render_outer_chrome, render_phase_breadcrumb,
+};
 use crate::tui::widgets::framed_input::{
     InputFrameOpts, frame_button_width, render_framed_input, render_static_input_text,
 };
@@ -23,12 +28,25 @@ use crate::tui::widgets::progress_bar::{
     render_progress_bar, render_shimmer_progress_bar, spinner_char,
 };
 use crate::tui::widgets::shortcuts::{ShortcutItem, render_shortcuts};
+use crate::tui::widgets::thumbnail::{ThumbnailState, render_thumbnail, render_thumbnail_loading};
 
 const PAKURU_BUTTON: &str = "Pakuru";
 const DONE_LABEL: &str = "↵ Pakuru another";
 const TAGLINE: &str = "Pakuru any video · Paste · Pakuru · Done!";
 const SUBTITLE: &str = "YouTube · X · Instagram · Threads · TikTok · And +1800 more";
 const PLACEHOLDER: &str = "https://youtube.com/watch?v=…";
+
+#[derive(Debug, Clone, Copy)]
+struct PickingMetrics {
+    two_col: bool,
+    panel_w: u16,
+    left_w: u16,
+    thumb_box_h: u16,
+    panel_h: u16,
+    left_h: u16,
+    main_h: u16,
+    opts_h: u16,
+}
 
 impl AppState {
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, now: Instant) {
@@ -50,115 +68,266 @@ impl AppState {
             return;
         }
 
-        let columns = area.width;
-        let box_width = columns.saturating_sub(6).clamp(14, 64);
-        let content_width = columns.saturating_sub(4).clamp(10, 78);
-
         let hints = self.build_hints();
-        let hint_rows = {
-            let leading_msg = match &self.phase {
-                Phase::Probing { status } => Some(status.as_str()),
-                _ => None,
-            };
-            count_shortcut_rows(columns.saturating_sub(2), &hints, leading_msg)
+        let leading_msg = match &self.phase {
+            Phase::Probing { status } => Some(status.as_str()),
+            _ => None,
+        };
+        let hint_rows = if hints.is_empty() {
+            0
+        } else {
+            count_shortcut_rows(area.width.saturating_sub(4).max(1), &hints, leading_msg).min(2)
         };
 
+        let home_dir = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+        let out_dir_str = self.out_dir.to_string_lossy().into_owned();
+        let chrome = render_outer_chrome(
+            area,
+            buf,
+            ChromeOpts {
+                out_dir_display: &out_dir_str,
+                home_dir: home_dir.as_deref(),
+                bottom_rows: hint_rows,
+                hovered: self.hovered_action,
+                theme,
+            },
+            &mut self.hit_map,
+        );
+
+        // Pinned bottom shortcut bar
+        if !hints.is_empty() && chrome.bottom_bar.height > 0 {
+            let leading_status = match &self.phase {
+                Phase::Probing { status } => Some((self.spinner_tick, status.as_str())),
+                _ => None,
+            };
+            render_shortcuts(
+                chrome.bottom_bar,
+                buf,
+                &hints,
+                leading_status,
+                self.hovered_action,
+                theme,
+                &mut self.hit_map,
+            );
+        }
+
+        let ws = chrome.workspace;
+        if ws.width < 8 || ws.height < 4 {
+            return;
+        }
+
+        let columns = ws.width;
+        let box_width = columns.saturating_sub(6).clamp(14, 64);
+        let content_width = columns.saturating_sub(4).clamp(10, 86);
+
+        let compact_header = matches!(
+            self.phase,
+            Phase::PlaylistPicking(_) | Phase::Picking { .. } | Phase::Downloading { .. }
+        );
         let (logo_w, logo_rows) = logo_dimensions(columns);
-        let header_height = logo_rows + 4; // logo + gap + tagline + subtitle + gap
+        let header_height = if compact_header {
+            if ws.height >= 10 { 2 } else { 0 }
+        } else {
+            logo_rows + 4 // logo + gap + tagline + subtitle + gap
+        };
 
-        let body_height = self.compute_body_height(area, box_width, content_width, header_height);
-        let footer_height = if hints.is_empty() { 0 } else { 2 + hint_rows };
-        let total_height = header_height
-            .saturating_add(body_height)
-            .saturating_add(footer_height);
+        let body_height = self.compute_body_height(ws, box_width, content_width, header_height);
+        let total_height = header_height.saturating_add(body_height);
+        let start_y = ws.y + ws.height.saturating_sub(total_height) / 2;
 
-        let mut y = area.y + area.height.saturating_sub(total_height) / 2;
+        // Subtle peripheral pixel-dither corners & dot-grid strictly outside main content.
+        let safe_w = match &self.phase {
+            Phase::Downloading { .. } => 52u16.min(columns),
+            Phase::PlaylistPicking(_) | Phase::Picking { .. } => content_width.min(columns),
+            _ => {
+                let button_w = frame_button_width(PAKURU_BUTTON);
+                logo_w
+                    .max(box_width + button_w)
+                    .max(TAGLINE.width() as u16 + 4)
+                    .min(columns)
+            }
+        };
+        let safe_x = ws.x + ws.width.saturating_sub(safe_w) / 2;
+        let content_safe_rect = Rect::new(safe_x, start_y, safe_w, total_height.min(ws.height));
+        render_backdrop(ws, content_safe_rect, buf, theme);
 
-        // 1. Logo
-        let logo_x = area.x + (columns.saturating_sub(logo_w)) / 2;
-        let logo_rect = Rect::new(logo_x, y, logo_w, logo_rows);
-        ratatui::widgets::Widget::render(
+        let mut y = start_y;
+
+        // 1. Header (Hero logo on Home/Probing/Done/Error, compact breadcrumb otherwise)
+        if compact_header {
+            if header_height > 0 && y < ws.bottom() {
+                let step = match &self.phase {
+                    Phase::PlaylistPicking(_) => BreadcrumbStep::Playlist,
+                    Phase::Picking { .. } => BreadcrumbStep::Picking,
+                    Phase::Downloading { .. } => BreadcrumbStep::Downloading,
+                    _ => BreadcrumbStep::Picking,
+                };
+                let has_playlist = matches!(self.phase, Phase::PlaylistPicking(_))
+                    || !self.pending_entries.is_empty()
+                    || self.playlist_backup.is_some();
+                render_phase_breadcrumb(
+                    Rect::new(ws.x, y, ws.width, 1),
+                    buf,
+                    step,
+                    has_playlist,
+                    theme,
+                    &mut self.hit_map,
+                );
+                y = y.saturating_add(header_height);
+            }
+        } else {
+            // Hero Logo
+            let logo_x = ws.x + (columns.saturating_sub(logo_w)) / 2;
+            let logo_rect = Rect::new(
+                logo_x,
+                y,
+                logo_w,
+                logo_rows.min(ws.bottom().saturating_sub(y)),
+            );
             LogoWidget {
                 animator: &self.logo,
                 now,
                 theme,
-            },
-            logo_rect,
-            buf,
-        );
-        self.hit_map.push(
-            Rect::new(
-                logo_x.saturating_sub(1),
-                y,
-                (logo_w + 2).min(columns),
-                logo_rows,
-            ),
-            ClickAction::GoHome,
-        );
-        y += logo_rows + 1;
-
-        // 2. Tagline (with subtle accent ornaments when space permits) + subtitle
-        if y < area.bottom() {
-            if columns as usize >= TAGLINE.width() + 4 {
-                let full_w = TAGLINE.width() as u16 + 4;
-                let x0 = area.x + (columns.saturating_sub(full_w)) / 2;
-                let x1 = write_str(buf, x0, y, area.right(), "✦ ", theme.accent_style());
-                let x2 = write_str(buf, x1, y, area.right(), TAGLINE, theme.primary_style());
-                write_str(buf, x2, y, area.right(), " ✦", theme.accent_style());
-            } else {
-                let line = truncate(TAGLINE, columns as usize);
-                let x = area.x + (columns.saturating_sub(line.width() as u16)) / 2;
-                write_str(buf, x, y, area.right(), &line, theme.primary_style());
             }
-            y += 1;
-        }
-        if y < area.bottom() {
-            let line = truncate(SUBTITLE, columns as usize);
-            let x = area.x + (columns.saturating_sub(line.width() as u16)) / 2;
-            write_str(buf, x, y, area.right(), &line, theme.secondary_style());
-            y += 2; // subtitle + 1 gap row
+            .render(logo_rect, buf);
+            self.hit_map.push(
+                Rect::new(
+                    logo_x.saturating_sub(1).max(ws.x),
+                    y,
+                    (logo_w + 2).min(columns),
+                    logo_rect.height,
+                ),
+                ClickAction::GoHome,
+            );
+            y = y.saturating_add(logo_rows + 1);
+
+            // Tagline + subtitle
+            if y < ws.bottom() {
+                if columns as usize >= TAGLINE.width() + 4 {
+                    let full_w = TAGLINE.width() as u16 + 4;
+                    let x0 = ws.x + (columns.saturating_sub(full_w)) / 2;
+                    let x1 = write_str(buf, x0, y, ws.right(), "✦ ", theme.accent_style());
+                    let x2 = write_str(buf, x1, y, ws.right(), TAGLINE, theme.primary_style());
+                    write_str(buf, x2, y, ws.right(), " ✦", theme.accent_style());
+                } else {
+                    let line = truncate(TAGLINE, columns as usize);
+                    let x = ws.x + (columns.saturating_sub(line.width() as u16)) / 2;
+                    write_str(buf, x, y, ws.right(), &line, theme.primary_style());
+                }
+                y += 1;
+            }
+            if y < ws.bottom() {
+                let line = truncate(SUBTITLE, columns as usize);
+                let x = ws.x + (columns.saturating_sub(line.width() as u16)) / 2;
+                write_str(buf, x, y, ws.right(), &line, theme.secondary_style());
+                y += 2; // subtitle + 1 gap row
+            }
         }
 
-        // 3. Body
+        // 2. Body
         let body_area = Rect::new(
-            area.x,
+            ws.x,
             y,
             columns,
-            body_height.min(area.bottom().saturating_sub(y)),
+            body_height.min(ws.bottom().saturating_sub(y)),
         );
         self.render_body(body_area, buf, box_width, content_width, theme, now);
-        y = y.saturating_add(body_height);
+    }
 
-        // 4. Footer hints
-        if !hints.is_empty() {
-            y = y.saturating_add(2);
-            if y < area.bottom() {
-                let shortcuts_area = Rect::new(
-                    area.x + 1,
-                    y,
-                    columns.saturating_sub(2),
-                    area.bottom().saturating_sub(y),
-                );
-                let leading_status = match &self.phase {
-                    Phase::Probing { status } => Some((self.spinner_tick, status.as_str())),
-                    _ => None,
-                };
-                render_shortcuts(
-                    shortcuts_area,
-                    buf,
-                    &hints,
-                    leading_status,
-                    self.hovered_action,
-                    theme,
-                    &mut self.hit_map,
-                );
+    fn has_thumbnail_slot(&self) -> bool {
+        self.pending_entries.is_empty()
+            && matches!(
+                self.thumbnail,
+                ThumbnailState::Loading | ThumbnailState::Ready(_)
+            )
+    }
+
+    fn compute_picking_metrics(
+        &self,
+        avail_width: u16,
+        max_body_h: u16,
+        content_width: u16,
+    ) -> PickingMetrics {
+        let cw = content_width.min(avail_width);
+        let opts_h = if self.clip_editing {
+            2 + u16::from(self.clip_error.is_some())
+        } else {
+            2
+        };
+        let avail_main_h = max_body_h.saturating_sub(opts_h).max(4);
+        let has_thumb = self.has_thumbnail_slot();
+        let title = self.info_title();
+        let extra_meta_lines = u16::from(self.picking_extra_meta_line().is_some());
+
+        if cw >= 58 {
+            let panel_w = if cw >= 80 {
+                44
+            } else if cw >= 68 {
+                40
+            } else {
+                36
+            }
+            .min(cw.saturating_sub(20));
+            let left_w = cw.saturating_sub(panel_w + 3).max(12);
+            let title_lines = wrap_text(&title, left_w as usize).len().clamp(1, 3) as u16;
+            let text_h = title_lines + 1 + extra_meta_lines;
+            let max_thumb_space = avail_main_h.saturating_sub(text_h + 1);
+            let thumb_box_h = if has_thumb && left_w >= 18 && max_thumb_space >= 6 {
+                let inner_w = left_w.saturating_sub(4);
+                let ideal_rows = ((inner_w as f64) * 9.0 / 32.0).round() as u16;
+                ideal_rows.saturating_add(2).clamp(6, 10).min(max_thumb_space)
+            } else {
+                0
+            };
+            let left_h = if thumb_box_h > 0 {
+                thumb_box_h + 1 + text_h
+            } else {
+                let card_inner_w = left_w.saturating_sub(6).max(8) as usize;
+                let card_title_lines = wrap_text(&title, card_inner_w).len().clamp(1, 3) as u16;
+                let card_inner_h = card_title_lines + 2 + extra_meta_lines;
+                (card_inner_h + 2).min(avail_main_h).max(5)
+            };
+            let panel_h = (self.choices.len() as u16 + 2).min(avail_main_h).max(5);
+            let main_h = left_h.max(panel_h);
+            PickingMetrics {
+                two_col: true,
+                panel_w,
+                left_w,
+                thumb_box_h,
+                panel_h,
+                left_h,
+                main_h,
+                opts_h,
+            }
+        } else {
+            let title_lines = wrap_text(&title, cw as usize).len().clamp(1, 2) as u16;
+            let panel_h = (self.choices.len() as u16 + 2)
+                .min(avail_main_h.saturating_sub(title_lines + 2).max(4))
+                .max(4);
+            let thumb_space = avail_main_h.saturating_sub(title_lines + 2 + panel_h);
+            let thumb_box_h = if has_thumb && cw >= 22 && thumb_space >= 6 {
+                thumb_space.min(8)
+            } else {
+                0
+            };
+            let thumb_block = if thumb_box_h > 0 { thumb_box_h + 1 } else { 0 };
+            let main_h = thumb_block + title_lines + 2 + panel_h;
+            PickingMetrics {
+                two_col: false,
+                panel_w: cw,
+                left_w: cw,
+                thumb_box_h,
+                panel_h,
+                left_h: thumb_block + title_lines + 2,
+                main_h,
+                opts_h,
             }
         }
     }
 
     fn compute_body_height(
         &self,
-        area: Rect,
+        ws: Rect,
         _box_width: u16,
         content_width: u16,
         header_height: u16,
@@ -174,7 +343,7 @@ impl AppState {
             }
             Phase::Probing { .. } => 3,
             Phase::PlaylistPicking(picker) => {
-                let max_panel = area.height.saturating_sub(header_height + 8).clamp(4, 12);
+                let max_panel = ws.height.saturating_sub(header_height + 4).clamp(4, 16);
                 let panel_h = (picker.playlist.entries.len() as u16 + 2)
                     .min(max_panel)
                     .max(4);
@@ -182,31 +351,18 @@ impl AppState {
                 2 + panel_h + warn_h
             }
             Phase::Picking { .. } => {
-                let extra_opts = if self.clip_editing {
-                    2 + u16::from(self.clip_error.is_some())
-                } else {
-                    2
-                };
-                let max_panel = area
-                    .height
-                    .saturating_sub(header_height + 4 + extra_opts)
-                    .clamp(4, 10);
-                let panel_h = (self.choices.len() as u16 + 2).min(max_panel).max(4);
-                let main_h = if content_width >= 52 {
-                    let left_w = content_width.saturating_sub(41).max(10) as usize;
-                    let title = self.info_title();
-                    let title_lines = wrap_text(&title, left_w).len().max(1) as u16;
-                    let left_h = 1 + title_lines + 1 + 1;
-                    left_h.max(panel_h)
-                } else {
-                    let title_lines = wrap_text(&self.info_title(), content_width as usize)
-                        .len()
-                        .max(1) as u16;
-                    title_lines + 2 + panel_h
-                };
-                main_h + extra_opts
+                let m = self.compute_picking_metrics(
+                    ws.width,
+                    ws.height.saturating_sub(header_height),
+                    content_width,
+                );
+                m.main_h + m.opts_h
             }
-            Phase::Downloading { .. } => 5,
+            Phase::Downloading { .. } => {
+                let show_sparkline =
+                    ws.height >= header_height + 11 && ws.width >= 34;
+                if show_sparkline { 11 } else { 5 }
+            }
             Phase::Done { .. } => {
                 if self.toast.is_some() {
                     9
@@ -215,7 +371,7 @@ impl AppState {
                 }
             }
             Phase::Error { message } => {
-                let err_w = area.width.saturating_sub(6).clamp(10, 72) as usize;
+                let err_w = ws.width.saturating_sub(6).clamp(10, 72) as usize;
                 let err_lines = wrap_text(&format!("✗ {message}"), err_w).len().max(1) as u16;
                 let toast = self.toast.as_ref().map(|(m, e, _)| (m.as_str(), *e));
                 let tip_h = error_tip(message, self.cookies_browser, toast, err_w)
@@ -368,53 +524,131 @@ impl AppState {
                 let hl = *highlight;
                 let cw = content_width.min(area.width);
                 let cx = area.x + (area.width.saturating_sub(cw)) / 2;
-                let title = if !self.pending_entries.is_empty() {
-                    let pl_title = self
-                        .playlist_backup
-                        .as_ref()
-                        .map(|p| p.playlist.title.as_str())
-                        .unwrap_or("Playlist");
-                    format!("{pl_title} ({} selected)", self.pending_entries.len())
-                } else {
-                    self.video_info
-                        .as_ref()
-                        .map(|i| i.title.clone())
-                        .unwrap_or_default()
-                };
+                let title = self.info_title();
                 let meta = self.picking_meta_line();
-                let opts_h = if self.clip_editing {
-                    2 + u16::from(self.clip_error.is_some())
-                } else {
-                    2
-                };
-                let avail_main_h = area.height.saturating_sub(opts_h).max(4);
-                let panel_h = (self.choices.len() as u16 + 2).min(avail_main_h).max(4);
+                let extra_meta = self.picking_extra_meta_line();
+                let metrics = self.compute_picking_metrics(area.width, area.height, content_width);
+                let avail_main_h = area.height.saturating_sub(metrics.opts_h).max(4);
+                let panel_h = metrics.panel_h.min(avail_main_h);
 
-                let main_bottom = if cw >= 52 {
-                    let panel_w = 40u16.min(cw.saturating_sub(14));
-                    let left_w = cw.saturating_sub(panel_w + 3);
-                    let wrapped = wrap_text(&title, left_w as usize);
-                    let mut ly = area.y + 1;
-                    for line in wrapped {
-                        if ly >= area.y + avail_main_h {
-                            break;
-                        }
-                        write_str(buf, cx, ly, cx + left_w, &line, theme.bold_primary_style());
-                        ly += 1;
-                    }
-                    ly += 1;
-                    if ly < area.y + avail_main_h {
-                        let meta_clipped = truncate(&meta, left_w as usize);
-                        write_str(
+                let main_bottom = if metrics.two_col {
+                    let panel_w = metrics.panel_w;
+                    let left_w = metrics.left_w;
+
+                    let left_bottom = if metrics.thumb_box_h > 0 {
+                        let thumb_h = metrics.thumb_box_h.min(avail_main_h);
+                        let thumb_rect = Rect::new(cx, area.y, left_w, thumb_h);
+                        render_preview_panel(
+                            thumb_rect,
                             buf,
-                            cx,
-                            ly,
-                            cx + left_w,
-                            &meta_clipped,
-                            theme.secondary_style(),
+                            &mut self.thumbnail,
+                            self.spinner_tick,
+                            shimmer_phase,
+                            theme,
                         );
-                        ly += 1;
-                    }
+                        let mut ly = area.y + thumb_h + 1;
+                        let wrapped = wrap_text(&title, left_w as usize);
+                        for line in wrapped.into_iter().take(3) {
+                            if ly >= area.y + avail_main_h {
+                                break;
+                            }
+                            write_str(buf, cx, ly, cx + left_w, &line, theme.bold_primary_style());
+                            ly += 1;
+                        }
+                        if ly < area.y + avail_main_h {
+                            let meta_clipped = truncate(&meta, left_w as usize);
+                            write_str(
+                                buf,
+                                cx,
+                                ly,
+                                cx + left_w,
+                                &meta_clipped,
+                                theme.secondary_style(),
+                            );
+                            ly += 1;
+                        }
+                        if let Some(ref extra) = extra_meta
+                            && ly < area.y + avail_main_h
+                        {
+                            let extra_clipped = truncate(extra, left_w as usize);
+                            write_str(
+                                buf,
+                                cx,
+                                ly,
+                                cx + left_w,
+                                &extra_clipped,
+                                theme.secondary_style(),
+                            );
+                            ly += 1;
+                        }
+                        ly
+                    } else {
+                        let card_h = metrics.left_h.max(panel_h).min(avail_main_h).max(5);
+                        let card_rect = Rect::new(cx, area.y, left_w, card_h);
+                        let card_title = if self.pending_entries.is_empty() {
+                            "Video"
+                        } else {
+                            "Playlist"
+                        };
+                        Panel {
+                            title: card_title,
+                            theme,
+                        }
+                        .render(card_rect, buf);
+                        let inner = Panel::inner(card_rect);
+                        let title_lines: Vec<String> = wrap_text(&title, inner.width as usize)
+                            .into_iter()
+                            .take(3)
+                            .collect();
+                        let extra_h = u16::from(extra_meta.is_some());
+                        let gap_h = u16::from(
+                            (title_lines.len() as u16 + 2 + extra_h) <= inner.height,
+                        );
+                        let content_h = title_lines.len() as u16 + gap_h + 1 + extra_h;
+                        let mut ly =
+                            inner.y + inner.height.saturating_sub(content_h) / 2;
+                        for line in title_lines {
+                            if ly >= inner.bottom() {
+                                break;
+                            }
+                            write_str(
+                                buf,
+                                inner.x,
+                                ly,
+                                inner.right(),
+                                &line,
+                                theme.bold_primary_style(),
+                            );
+                            ly += 1;
+                        }
+                        ly = ly.saturating_add(gap_h);
+                        if ly < inner.bottom() {
+                            let meta_clipped = truncate(&meta, inner.width as usize);
+                            write_str(
+                                buf,
+                                inner.x,
+                                ly,
+                                inner.right(),
+                                &meta_clipped,
+                                theme.secondary_style(),
+                            );
+                            ly += 1;
+                        }
+                        if let Some(ref extra) = extra_meta
+                            && ly < inner.bottom()
+                        {
+                            let extra_clipped = truncate(extra, inner.width as usize);
+                            write_str(
+                                buf,
+                                inner.x,
+                                ly,
+                                inner.right(),
+                                &extra_clipped,
+                                theme.secondary_style(),
+                            );
+                        }
+                        area.y + card_h
+                    };
 
                     let panel_rect = Rect::new(cx + cw - panel_w, area.y, panel_w, panel_h);
                     render_choice_panel(
@@ -426,10 +660,23 @@ impl AppState {
                         theme,
                         &mut self.hit_map,
                     );
-                    ly.max(area.y + panel_h)
+                    left_bottom.max(area.y + panel_h)
                 } else {
                     let mut ly = area.y;
-                    for line in wrap_text(&title, cw as usize) {
+                    if metrics.thumb_box_h > 0 && ly + metrics.thumb_box_h < area.y + avail_main_h {
+                        let thumb_w = cw.min(34);
+                        let tx = cx + (cw.saturating_sub(thumb_w)) / 2;
+                        render_preview_panel(
+                            Rect::new(tx, ly, thumb_w, metrics.thumb_box_h),
+                            buf,
+                            &mut self.thumbnail,
+                            self.spinner_tick,
+                            shimmer_phase,
+                            theme,
+                        );
+                        ly += metrics.thumb_box_h + 1;
+                    }
+                    for line in wrap_text(&title, cw as usize).into_iter().take(2) {
                         if ly >= area.y + avail_main_h {
                             break;
                         }
@@ -488,7 +735,7 @@ impl AppState {
                 let header = if video_title.is_empty() {
                     format!("{prefix}{}", choice.primary)
                 } else {
-                    format!("{prefix}{} · {}", truncate(video_title, 42), choice.primary)
+                    format!("{prefix}{} · {}", truncate(video_title, 48), choice.primary)
                 };
                 let header_clipped = truncate(&header, area.width as usize);
                 let hx = area.x + (area.width.saturating_sub(header_clipped.width() as u16)) / 2;
@@ -498,7 +745,7 @@ impl AppState {
                     area.y,
                     area.right(),
                     &header_clipped,
-                    theme.secondary_style(),
+                    theme.bold_primary_style(),
                 );
 
                 let row1 = area.y + 2;
@@ -507,10 +754,12 @@ impl AppState {
                     return;
                 }
 
-                let bar_total_w = 35u16.min(area.width);
+                let bar_total_w = 50u16.min(area.width.saturating_sub(4)).max(16.min(area.width));
                 let bar_cells = bar_total_w.saturating_sub(5) as usize;
                 let bar_x = area.x + (area.width.saturating_sub(bar_total_w)) / 2;
                 let sp = spinner_char(self.spinner_tick);
+                let current_speed = progress.as_ref().and_then(|p| p.speed);
+                let is_processing = *processing;
 
                 if let Some(status) = status_override {
                     render_shimmer_progress_bar(
@@ -523,7 +772,7 @@ impl AppState {
                     if row3 < area.bottom() {
                         render_spinner_line(area, buf, row3, sp, status, theme);
                     }
-                } else if *processing {
+                } else if is_processing {
                     render_shimmer_progress_bar(
                         Rect::new(bar_x, row1, bar_total_w, 1),
                         buf,
@@ -578,6 +827,20 @@ impl AppState {
                         };
                         render_spinner_line(area, buf, row3, sp, status, theme);
                     }
+                }
+
+                // Live network speed sparkline panel beneath the progress section.
+                let spark_y = area.y + 6;
+                if spark_y + 5 <= area.bottom() && bar_total_w >= 26 {
+                    render_speed_sparkline_panel(
+                        Rect::new(bar_x, spark_y, bar_total_w, 5),
+                        buf,
+                        &self.speed_samples,
+                        current_speed,
+                        self.peak_speed,
+                        is_processing,
+                        theme,
+                    );
                 }
             }
             Phase::Done { filepaths } => {
@@ -907,6 +1170,25 @@ impl AppState {
         }
     }
 
+    fn picking_extra_meta_line(&self) -> Option<String> {
+        if !self.pending_entries.is_empty() {
+            return None;
+        }
+        let info = self.video_info.as_ref()?;
+        let mut parts = Vec::new();
+        if let Some(views) = info.view_count.filter(|&v| v > 0) {
+            parts.push(format!("{} views", format_count(views)));
+        }
+        if let Some(date) = info.upload_date.as_deref().and_then(format_upload_date) {
+            parts.push(date);
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        }
+    }
+
     fn build_hints(&self) -> Vec<ShortcutItem<'static>> {
         let theme_label = self.theme_mode.footer_label();
         let mut items: Vec<ShortcutItem<'static>> = match &self.phase {
@@ -1199,7 +1481,9 @@ fn render_choice_panel(
             ChoiceKind::Video => "▶ ",
         };
         let left_text = format!("{prefix}{}", choice.primary);
-        let right_text = &choice.meta;
+        let show_right = !choice.meta.is_empty()
+            && (inner.width as usize) >= choice.meta.width() + 14;
+        let right_text = if show_right { choice.meta.as_str() } else { "" };
         let right_w = if right_text.is_empty() {
             0
         } else {
@@ -1223,7 +1507,7 @@ fn render_choice_panel(
             row_style,
         );
 
-        if !right_text.is_empty() && inner.width as usize > right_text.width() + 4 {
+        if !right_text.is_empty() {
             let rx = inner.right().saturating_sub(right_text.width() as u16);
             let meta_style = if selected {
                 theme.accent_style().bg(row_bg)
@@ -1238,6 +1522,130 @@ fn render_choice_panel(
             ClickAction::SelectChoice(idx),
         );
     }
+}
+
+fn render_preview_panel(
+    area: Rect,
+    buf: &mut Buffer,
+    thumb: &mut ThumbnailState,
+    spinner_tick: usize,
+    shimmer_phase: f64,
+    theme: Theme,
+) {
+    Panel {
+        title: "Preview",
+        theme,
+    }
+    .render(area, buf);
+
+    let inner = Rect::new(
+        area.x.saturating_add(2),
+        area.y.saturating_add(1),
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    match thumb {
+        ThumbnailState::Ready(img) => render_thumbnail(inner, buf, img, theme),
+        ThumbnailState::Loading => {
+            render_thumbnail_loading(inner, buf, spinner_tick, shimmer_phase, theme);
+        }
+        ThumbnailState::None | ThumbnailState::Failed => {}
+    }
+}
+
+fn render_speed_sparkline_panel(
+    area: Rect,
+    buf: &mut Buffer,
+    samples: &std::collections::VecDeque<u64>,
+    current_speed: Option<f64>,
+    peak_speed: f64,
+    processing: bool,
+    theme: Theme,
+) {
+    Panel {
+        title: "Speed",
+        theme,
+    }
+    .render(area, buf);
+
+    // Embed live speed & peak summary on the right side of the top panel border.
+    let summary = if processing {
+        if peak_speed > 0.0 {
+            format!("peak {}", format_speed(peak_speed))
+        } else {
+            "processing…".to_string()
+        }
+    } else {
+        let cur = current_speed
+            .filter(|&s| s.is_finite() && s > 0.0)
+            .map(format_speed)
+            .filter(|s| !s.is_empty());
+        let peak = (peak_speed > 0.0)
+            .then(|| format_speed(peak_speed))
+            .filter(|s| !s.is_empty());
+        match (cur, peak) {
+            (Some(c), Some(p)) if p != c => format!("{c} · peak {p}"),
+            (Some(c), _) => c,
+            (None, Some(p)) => format!("peak {p}"),
+            (None, None) => "waiting…".to_string(),
+        }
+    };
+
+    let min_right_x = area.x.saturating_add(12);
+    let avail_right = area.right().saturating_sub(min_right_x + 3) as usize;
+    if avail_right >= 4 {
+        let clipped = truncate(&summary, avail_right);
+        let label = format!(" {clipped} ");
+        let rx = area
+            .right()
+            .saturating_sub(label.width() as u16 + 2)
+            .max(min_right_x);
+        write_str(
+            buf,
+            rx,
+            area.y,
+            area.right().saturating_sub(1),
+            &label,
+            theme.secondary_style(),
+        );
+    }
+
+    let inner = Panel::inner(area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let width = inner.width as usize;
+    let has_nonzero = samples.iter().any(|&v| v > 0);
+    if !has_nonzero {
+        let base_y = inner.bottom().saturating_sub(1);
+        for x in inner.x..inner.right() {
+            if let Some(cell) = buf.cell_mut((x, base_y)) {
+                cell.set_symbol("▁");
+                cell.set_style(theme.decor_style());
+            }
+        }
+        return;
+    }
+
+    let mut window = vec![0u64; width];
+    let take = samples.len().min(width);
+    let skip = samples.len().saturating_sub(take);
+    let dst_start = width - take;
+    for (i, &val) in samples.iter().skip(skip).enumerate() {
+        window[dst_start + i] = val;
+    }
+
+    let max_val = window.iter().copied().max().unwrap_or(1).max(1);
+    Sparkline::default()
+        .data(&window)
+        .max(max_val)
+        .style(Style::default().fg(theme.accent).bg(theme.background))
+        .render(inner, buf);
 }
 
 fn render_spinner_line(

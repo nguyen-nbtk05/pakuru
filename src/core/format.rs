@@ -155,6 +155,31 @@ pub fn format_eta(seconds: f64) -> String {
     format_duration(seconds)
 }
 
+/// Formats a large count compactly (`950`, `12.4K`, `1.2M`, `3.4B`).
+pub fn format_count(count: u64) -> String {
+    if count >= 1_000_000_000 {
+        format!("{:.1}B", count as f64 / 1_000_000_000.0)
+    } else if count >= 1_000_000 {
+        format!("{:.1}M", count as f64 / 1_000_000.0)
+    } else if count >= 100_000 {
+        format!("{}K", (count as f64 / 1_000.0).round() as u64)
+    } else if count >= 1_000 {
+        format!("{:.1}K", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
+/// Formats yt-dlp's `YYYYMMDD` upload date into `YYYY-MM-DD`.
+pub fn format_upload_date(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()) {
+        Some(format!("{}-{}-{}", &s[0..4], &s[4..6], &s[6..8]))
+    } else {
+        None
+    }
+}
+
 fn take_prefix_width(text: &str, max_width: usize) -> String {
     let mut out = String::new();
     let mut width = 0;
@@ -224,6 +249,11 @@ mod tests {
         assert_eq!(format_duration(65.0), "1:05");
         assert_eq!(format_duration(3661.0), "1:01:01");
         assert_eq!(format_eta(42.0), "0:42");
+        assert_eq!(format_count(842), "842");
+        assert_eq!(format_count(12_450), "12.4K");
+        assert_eq!(format_count(1_250_000), "1.2M");
+        assert_eq!(format_upload_date("20261216").as_deref(), Some("2026-12-16"));
+        assert_eq!(format_upload_date("invalid"), None);
     }
 
     #[test]

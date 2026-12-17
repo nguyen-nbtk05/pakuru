@@ -365,7 +365,7 @@ fn pick_best_thumbnail(
     primary: Option<String>,
     thumbnails: Option<&[RawThumbnail]>,
 ) -> Option<String> {
-    const TARGET_WIDTH: i32 = 640;
+    const TARGET_WIDTH: i32 = 960;
 
     let best_from_list = thumbnails.and_then(|list| {
         list.iter()
@@ -390,8 +390,11 @@ fn pick_best_thumbnail(
                     0
                 };
                 let size_score: i32 = match t.width.or(t.height) {
-                    Some(w) if (160..=960).contains(&w) => 1000 - (w as i32 - TARGET_WIDTH).abs(),
-                    Some(w) if w > 960 => 500 - ((w as i32 - 960) / 8).min(450),
+                    Some(w) if (480..=1280).contains(&w) => {
+                        1000 - (w as i32 - TARGET_WIDTH).abs() / 2
+                    }
+                    Some(w) if (160..480).contains(&w) => 650 - (480 - w as i32),
+                    Some(w) if w > 1280 => 500 - ((w as i32 - 1280) / 8).min(450),
                     Some(w) if w > 0 => 200 + w as i32,
                     _ => 300,
                 };

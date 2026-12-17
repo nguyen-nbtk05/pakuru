@@ -101,9 +101,15 @@ async fn main() {
         .map(normalize_version_tag);
     let effective_cookies = cli.cookies_from_browser.or(persisted.cookies_browser);
     let effective_theme = cli.theme.or(persisted.theme).unwrap_or(ThemeMode::Auto);
+    let out_dir_overridden = cli.output.is_some();
+    let effective_out_dir = cli
+        .output
+        .clone()
+        .or(persisted.default_out_dir)
+        .unwrap_or_else(default_out_dir);
 
     if cli.is_headless() {
-        if let Err(err) = headless::run(&cli, effective_cookies).await {
+        if let Err(err) = headless::run(&cli, effective_cookies, effective_out_dir).await {
             eprintln!("pakuru: {err}");
             std::process::exit(1);
         }
@@ -132,7 +138,6 @@ async fn main() {
 
     maybe_spawn_background_update();
 
-    let out_dir = cli.output.unwrap_or_else(default_out_dir);
     match tui::run_tui(TuiLaunchConfig {
         initial_url: cli.url,
         clipboard_url,
@@ -140,7 +145,8 @@ async fn main() {
         initial_cookies: effective_cookies,
         initial_subs,
         initial_section,
-        out_dir,
+        out_dir: effective_out_dir,
+        out_dir_overridden,
         force_no_playlist: cli.no_playlist,
         animated: true,
         persist_prefs: true,

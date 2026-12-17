@@ -21,8 +21,8 @@ use crate::tui::widgets::panel::write_str;
 use crate::tui::widgets::progress_bar::spinner_char;
 
 const MAX_THUMBNAIL_BYTES: usize = 5 * 1024 * 1024;
-const MAX_DECODED_WIDTH: u32 = 800;
-const MAX_DECODED_HEIGHT: u32 = 600;
+const MAX_DECODED_WIDTH: u32 = 1280;
+const MAX_DECODED_HEIGHT: u32 = 720;
 const QUERY_TIMEOUT_MS: i32 = 400;
 
 /// Wrapper around `ratatui_image::protocol::StatefulProtocol` that implements `Debug`.
@@ -162,7 +162,7 @@ pub fn render_thumbnail(area: Rect, buf: &mut Buffer, thumb: &mut ReadyThumbnail
         }
     }
 
-    let resize = Resize::Fit(Some(FilterType::Triangle));
+    let resize = Resize::Scale(Some(FilterType::Triangle));
     let fitted = thumb.protocol.size_for(resize.clone(), area.into());
     let target_w = fitted.width.min(area.width).max(1);
     let target_h = fitted.height.min(area.height).max(1);
@@ -282,6 +282,11 @@ mod tests {
         let mut ready = ReadyThumbnail {
             protocol: picker.new_resize_protocol(decoded),
         };
+        let scaled = ready
+            .protocol
+            .size_for(Resize::Scale(Some(FilterType::Triangle)), Rect::new(0, 0, 24, 8).into());
+        assert!(scaled.width >= 12);
+        assert!(scaled.height >= 4);
 
         let backend = TestBackend::new(30, 10);
         let mut terminal = Terminal::new(backend).unwrap();

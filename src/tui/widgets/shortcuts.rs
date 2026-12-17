@@ -131,3 +131,80 @@ pub fn render_shortcuts(
 
     rendered_rows as u16
 }
+
+/// Renders centered pill badges (`[k] label`) across one or more rows, recording click regions.
+pub fn render_pill_row(
+    area: Rect,
+    buf: &mut Buffer,
+    pills: &[(String, String, bool, ClickAction)],
+    hovered: Option<ClickAction>,
+    theme: Theme,
+    hit_map: &mut HitMap,
+) {
+    if area.width == 0 || area.height == 0 || pills.is_empty() {
+        return;
+    }
+
+    const SEP: &str = "   ";
+    let sep_w = SEP.width();
+    let max_w = area.width as usize;
+
+    let mut rows: Vec<Vec<&(String, String, bool, ClickAction)>> = Vec::new();
+    let mut cur_row: Vec<&(String, String, bool, ClickAction)> = Vec::new();
+    let mut cur_w = 0usize;
+
+    for pill in pills {
+        let pw = pill.0.width() + 2 + 1 + pill.1.width();
+        let needed = if cur_row.is_empty() { pw } else { sep_w + pw };
+        if !cur_row.is_empty() && cur_w + needed > max_w {
+            rows.push(std::mem::take(&mut cur_row));
+            cur_w = 0;
+        }
+        if !cur_row.is_empty() {
+            cur_w += sep_w;
+        }
+        cur_w += pw;
+        cur_row.push(pill);
+    }
+    if !cur_row.is_empty() {
+        rows.push(cur_row);
+    }
+
+    for (row_idx, row_pills) in rows.into_iter().take(area.height as usize).enumerate() {
+        let total_w: usize = row_pills
+            .iter()
+            .map(|(k, l, _, _)| k.width() + 2 + 1 + l.width())
+            .sum::<usize>()
+            + sep_w * row_pills.len().saturating_sub(1);
+        let mut x = area.x + (area.width.saturating_sub(total_w as u16)) / 2;
+        let y = area.y + row_idx as u16;
+
+        for (i, (key, label, active, action)) in row_pills.into_iter().enumerate() {
+            if i > 0 {
+                x = write_str(buf, x, y, area.right(), SEP, theme.secondary_style());
+            }
+            let is_hovered = hovered == Some(*action);
+            let key_badge = format!("[{key}]");
+            let key_style = if is_hovered {
+                theme.pill_style(true, true)
+            } else if *active {
+                theme.bold_accent_style()
+            } else {
+                theme.accent_style()
+            };
+            let label_style = if is_hovered {
+                theme.bold_primary_style()
+            } else if *active {
+                theme.primary_style()
+            } else {
+                theme.secondary_style()
+            };
+
+            let item_x0 = x;
+            x = write_str(buf, x, y, area.right(), &key_badge, key_style);
+            x = write_str(buf, x, y, area.right(), " ", theme.secondary_style());
+            x = write_str(buf, x, y, area.right(), label, label_style);
+            hit_map.push(Rect::new(item_x0, y, x.saturating_sub(item_x0), 1), *action);
+        }
+    }
+}

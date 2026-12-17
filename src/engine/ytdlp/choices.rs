@@ -35,18 +35,33 @@ pub fn best_video_choice() -> DownloadChoice {
     }
 }
 
+/// Builds the audio-only MP3 download choice.
 pub fn mp3_audio_choice(audio_size_label: Option<&str>) -> DownloadChoice {
+    extracted_audio_choice("MP3", "mp3", audio_size_label)
+}
+
+/// Builds the audio-only WAV download choice.
+pub fn wav_audio_choice(audio_size_label: Option<&str>) -> DownloadChoice {
+    extracted_audio_choice("WAV", "wav", audio_size_label)
+}
+
+fn extracted_audio_choice(
+    format_label: &str,
+    ytdlp_format: &str,
+    audio_size_label: Option<&str>,
+) -> DownloadChoice {
+    let primary = format!("Audio only · {format_label}");
     let meta = audio_size_label
         .map(|s| format!("~{s}"))
         .unwrap_or_default();
     let label = if meta.is_empty() {
-        "Audio only · MP3".to_string()
+        primary.clone()
     } else {
-        format!("Audio only · MP3 · {meta}")
+        format!("{primary} · {meta}")
     };
     DownloadChoice {
         label,
-        primary: "Audio only · MP3".to_string(),
+        primary,
         meta,
         kind: ChoiceKind::Audio,
         args: vec![
@@ -54,7 +69,7 @@ pub fn mp3_audio_choice(audio_size_label: Option<&str>) -> DownloadChoice {
             "ba/b".into(),
             "-x".into(),
             "--audio-format".into(),
-            "mp3".into(),
+            ytdlp_format.into(),
             "--audio-quality".into(),
             "0".into(),
         ],
@@ -174,6 +189,14 @@ pub fn build_choices(info: &VideoInfo) -> Vec<DownloadChoice> {
         .filter(|s| !s.is_empty());
     choices.push(mp3_audio_choice(audio_size_formatted.as_deref()));
 
+    // Estimate 16-bit 44.1 kHz stereo uncompressed PCM size (~176.4 KB/s).
+    let wav_size_formatted = duration
+        .filter(|&d| d.is_finite() && d > 0.0)
+        .map(|d| 176_400.0 * d)
+        .map(format_bytes)
+        .filter(|s| !s.is_empty());
+    choices.push(wav_audio_choice(wav_size_formatted.as_deref()));
+
     choices
 }
 
@@ -229,6 +252,7 @@ pub fn build_playlist_choices() -> Vec<DownloadChoice> {
     }
     choices.push(best_video_choice());
     choices.push(mp3_audio_choice(None));
+    choices.push(wav_audio_choice(None));
     choices
 }
 
@@ -302,7 +326,7 @@ mod tests {
         };
 
         let choices = build_choices(&info);
-        assert_eq!(choices.len(), 3);
+        assert_eq!(choices.len(), 4);
         assert_eq!(choices[0].primary, "1080p60 · MP4");
         assert!(choices[0].meta.starts_with('~'));
         assert!(choices[0].meta.contains("H.264"));
@@ -313,6 +337,9 @@ mod tests {
         assert_eq!(choices[2].primary, "Audio only · MP3");
         assert!(choices[2].label.starts_with("Audio only · MP3 · ~"));
         assert_eq!(choices[2].kind, ChoiceKind::Audio);
+        assert_eq!(choices[3].primary, "Audio only · WAV");
+        assert!(choices[3].label.starts_with("Audio only · WAV · ~"));
+        assert_eq!(choices[3].kind, ChoiceKind::Audio);
 
         let empty = VideoInfo {
             title: "Empty".into(),
@@ -326,9 +353,10 @@ mod tests {
             formats: None,
         };
         let fallback = build_choices(&empty);
-        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback.len(), 3);
         assert_eq!(fallback[0].label, "Best available · MP4");
         assert_eq!(fallback[1].label, "Audio only · MP3");
+        assert_eq!(fallback[2].label, "Audio only · WAV");
     }
 
     #[test]
@@ -365,11 +393,12 @@ mod tests {
     }
 
     #[test]
-    fn builds_playlist_choices_with_mp4_resolutions_best_and_mp3() {
+    fn builds_playlist_choices_with_mp4_resolutions_best_and_audio() {
         let choices = build_playlist_choices();
         assert_eq!(choices[0].label, "2160p · MP4");
         assert_eq!(choices[2].label, "1080p · MP4");
         assert_eq!(choices[5].label, "Best available · MP4");
         assert_eq!(choices[6].label, "Audio only · MP3");
+        assert_eq!(choices[7].label, "Audio only · WAV");
     }
 }

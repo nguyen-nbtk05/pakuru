@@ -19,6 +19,7 @@ use crate::tui::hit_map::{ClickAction, HitMap};
 use crate::tui::widgets::chrome::{
     BreadcrumbStep, ChromeOpts, render_backdrop, render_outer_chrome, render_phase_breadcrumb,
 };
+use crate::tui::widgets::folder_picker::FolderInputMode;
 use crate::tui::widgets::framed_input::{
     InputFrameOpts, frame_button_width, render_framed_input, render_static_input_text,
 };
@@ -27,7 +28,7 @@ use crate::tui::widgets::panel::{Panel, render_scrollbar, write_str};
 use crate::tui::widgets::progress_bar::{
     render_progress_bar, render_shimmer_progress_bar, spinner_char,
 };
-use crate::tui::widgets::shortcuts::{ShortcutItem, render_shortcuts};
+use crate::tui::widgets::shortcuts::{ShortcutItem, render_pill_row, render_shortcuts};
 use crate::tui::widgets::thumbnail::{ThumbnailState, render_thumbnail, render_thumbnail_loading};
 
 const PAKURU_BUTTON: &str = "Pakuru";
@@ -43,9 +44,26 @@ struct PickingMetrics {
     left_w: u16,
     thumb_box_h: u16,
     panel_h: u16,
+    save_h: u16,
+    save_gap: u16,
     left_h: u16,
     main_h: u16,
     opts_h: u16,
+}
+
+fn responsive_widths(columns: u16) -> (u16, u16) {
+    let max_box = (64 + columns.saturating_sub(96) / 3).min(86);
+    let max_content = (86 + (columns.saturating_sub(96) * 2) / 3).min(132);
+    let box_width = columns.saturating_sub(6).clamp(14, max_box);
+    let content_width = columns.saturating_sub(4).clamp(10, max_content);
+    (box_width, content_width)
+}
+
+fn downloading_bar_width(columns: u16, avail_width: u16) -> u16 {
+    let target = (50 + columns.saturating_sub(96) / 2).min(80);
+    target
+        .min(avail_width.saturating_sub(4))
+        .max(16.min(avail_width))
 }
 
 impl AppState {
@@ -118,8 +136,7 @@ impl AppState {
         }
 
         let columns = ws.width;
-        let box_width = columns.saturating_sub(6).clamp(14, 64);
-        let content_width = columns.saturating_sub(4).clamp(10, 86);
+        let (box_width, content_width) = responsive_widths(columns);
 
         let compact_header = matches!(
             self.phase,
@@ -138,7 +155,9 @@ impl AppState {
 
         // Subtle peripheral pixel-dither corners & dot-grid strictly outside main content.
         let safe_w = match &self.phase {
-            Phase::Downloading { .. } => 52u16.min(columns),
+            Phase::Downloading { .. } => {
+                (downloading_bar_width(columns, columns) + 2).min(columns)
+            }
             Phase::PlaylistPicking(_) | Phase::Picking { .. } => content_width.min(columns),
             _ => {
                 let button_w = frame_button_width(PAKURU_BUTTON);
@@ -259,16 +278,15 @@ impl AppState {
         let has_thumb = self.has_thumbnail_slot();
         let title = self.info_title();
         let extra_meta_lines = u16::from(self.picking_extra_meta_line().is_some());
+        let save_h = 3;
+        let save_gap = u16::from(avail_main_h >= 4 + save_h + 1);
+        let save_block_h = save_h + save_gap;
+        let max_panel_h = avail_main_h.saturating_sub(save_block_h).max(4);
 
         if cw >= 58 {
-            let panel_w = if cw >= 80 {
-                44
-            } else if cw >= 68 {
-                40
-            } else {
-                36
-            }
-            .min(cw.saturating_sub(20));
+            let panel_w = ((cw * 52) / 100)
+                .clamp(36, 62)
+                .min(cw.saturating_sub(20));
             let left_w = cw.saturating_sub(panel_w + 3).max(12);
             let title_lines = wrap_text(&title, left_w as usize).len().clamp(1, 3) as u16;
             let text_h = title_lines + 1 + extra_meta_lines;
@@ -278,27 +296,30 @@ impl AppState {
                 let ideal_rows = ((inner_w as f64) * 9.0 / 32.0).round() as u16;
                 ideal_rows
                     .saturating_add(2)
-                    .clamp(6, 10)
+                    .clamp(6, 18)
                     .min(max_thumb_space)
             } else {
                 0
             };
+            let panel_h = (self.choices.len() as u16 + 2).min(max_panel_h).max(4);
+            let right_h = (panel_h + save_block_h).min(avail_main_h);
             let left_h = if thumb_box_h > 0 {
                 thumb_box_h + 1 + text_h
             } else {
                 let card_inner_w = left_w.saturating_sub(6).max(8) as usize;
                 let card_title_lines = wrap_text(&title, card_inner_w).len().clamp(1, 3) as u16;
                 let card_inner_h = card_title_lines + 2 + extra_meta_lines;
-                (card_inner_h + 2).min(avail_main_h).max(5)
+                (card_inner_h + 2).max(right_h).min(avail_main_h).max(5)
             };
-            let panel_h = (self.choices.len() as u16 + 2).min(avail_main_h).max(5);
-            let main_h = left_h.max(panel_h);
+            let main_h = left_h.max(right_h);
             PickingMetrics {
                 two_col: true,
                 panel_w,
                 left_w,
                 thumb_box_h,
                 panel_h,
+                save_h,
+                save_gap,
                 left_h,
                 main_h,
                 opts_h,
@@ -306,22 +327,25 @@ impl AppState {
         } else {
             let title_lines = wrap_text(&title, cw as usize).len().clamp(1, 2) as u16;
             let panel_h = (self.choices.len() as u16 + 2)
-                .min(avail_main_h.saturating_sub(title_lines + 2).max(4))
+                .min(max_panel_h.saturating_sub(title_lines + 2).max(4))
                 .max(4);
-            let thumb_space = avail_main_h.saturating_sub(title_lines + 2 + panel_h);
+            let thumb_space =
+                avail_main_h.saturating_sub(title_lines + 2 + panel_h + save_block_h);
             let thumb_box_h = if has_thumb && cw >= 22 && thumb_space >= 6 {
-                thumb_space.min(8)
+                thumb_space.min(10)
             } else {
                 0
             };
             let thumb_block = if thumb_box_h > 0 { thumb_box_h + 1 } else { 0 };
-            let main_h = thumb_block + title_lines + 2 + panel_h;
+            let main_h = thumb_block + title_lines + 2 + panel_h + save_block_h;
             PickingMetrics {
                 two_col: false,
                 panel_w: cw,
                 left_w: cw,
                 thumb_box_h,
                 panel_h,
+                save_h,
+                save_gap,
                 left_h: thumb_block + title_lines + 2,
                 main_h,
                 opts_h,
@@ -348,7 +372,7 @@ impl AppState {
             }
             Phase::Probing { .. } => 3,
             Phase::PlaylistPicking(picker) => {
-                let max_panel = ws.height.saturating_sub(header_height + 4).clamp(4, 16);
+                let max_panel = ws.height.saturating_sub(header_height + 4).clamp(4, 32);
                 let panel_h = (picker.playlist.entries.len() as u16 + 2)
                     .min(max_panel)
                     .max(4);
@@ -356,6 +380,23 @@ impl AppState {
                 2 + panel_h + warn_h
             }
             Phase::Picking { .. } => {
+                if let Some(ref fp) = self.folder_picker {
+                    let cw = content_width.min(ws.width);
+                    let preset_rows = if cw >= 66 { 1 } else { 2 };
+                    let act_rows = if fp.input_mode != FolderInputMode::Browse {
+                        2 + u16::from(fp.error.is_some())
+                    } else {
+                        let base = if cw >= 76 { 1 } else { 2 };
+                        base + 1 + u16::from(fp.error.is_some() || fp.waiting_native)
+                    };
+                    let overhead = preset_rows + 1 + act_rows;
+                    let max_panel = ws
+                        .height
+                        .saturating_sub(header_height + overhead)
+                        .clamp(5, 24);
+                    let panel_h = (fp.rows.len() as u16 + 2).clamp(5, max_panel);
+                    return overhead + panel_h;
+                }
                 let m = self.compute_picking_metrics(
                     ws.width,
                     ws.height.saturating_sub(header_height),
@@ -364,8 +405,13 @@ impl AppState {
                 m.main_h + m.opts_h
             }
             Phase::Downloading { .. } => {
-                let show_sparkline = ws.height >= header_height + 11 && ws.width >= 34;
-                if show_sparkline { 11 } else { 5 }
+                if ws.height >= header_height + 16 && ws.width >= 34 {
+                    13
+                } else if ws.height >= header_height + 11 && ws.width >= 34 {
+                    11
+                } else {
+                    5
+                }
             }
             Phase::Done { .. } => {
                 if self.toast.is_some() {
@@ -535,6 +581,19 @@ impl AppState {
                 let hl = *highlight;
                 let cw = content_width.min(area.width);
                 let cx = area.x + (area.width.saturating_sub(cw)) / 2;
+                if let Some(mut fp) = self.folder_picker.take() {
+                    fp.render(
+                        Rect::new(cx, area.y, cw, area.height),
+                        buf,
+                        theme,
+                        self.hovered_action,
+                        &mut self.hit_map,
+                        self.spinner_tick,
+                        flash_danger,
+                    );
+                    self.folder_picker = Some(fp);
+                    return;
+                }
                 let title = self.info_title();
                 let meta = self.picking_meta_line();
                 let extra_meta = self.picking_extra_meta_line();
@@ -594,7 +653,9 @@ impl AppState {
                         }
                         ly
                     } else {
-                        let card_h = metrics.left_h.max(panel_h).min(avail_main_h).max(5);
+                        let right_h =
+                            (panel_h + metrics.save_gap + metrics.save_h).min(avail_main_h);
+                        let card_h = metrics.left_h.max(right_h).min(avail_main_h).max(5);
                         let card_rect = Rect::new(cx, area.y, left_w, card_h);
                         let card_title = if self.pending_entries.is_empty() {
                             "Video"
@@ -669,7 +730,18 @@ impl AppState {
                         theme,
                         &mut self.hit_map,
                     );
-                    left_bottom.max(area.y + panel_h)
+                    let save_y = area.y + panel_h + metrics.save_gap;
+                    let save_bottom = if save_y + 3 <= area.y + avail_main_h {
+                        let save_h = metrics
+                            .save_h
+                            .min((area.y + avail_main_h).saturating_sub(save_y));
+                        let save_rect = Rect::new(cx + cw - panel_w, save_y, panel_w, save_h);
+                        self.render_save_to_panel(save_rect, buf, theme, flash_danger);
+                        save_y + save_h
+                    } else {
+                        area.y + panel_h
+                    };
+                    left_bottom.max(save_bottom)
                 } else {
                     let mut ly = area.y;
                     if metrics.thumb_box_h > 0 && ly + metrics.thumb_box_h < area.y + avail_main_h {
@@ -709,7 +781,22 @@ impl AppState {
                             theme,
                             &mut self.hit_map,
                         );
-                        ly + avail_h
+                        ly += avail_h;
+                        let save_y = ly + metrics.save_gap;
+                        if save_y + 3 <= area.y + avail_main_h {
+                            let save_h = metrics
+                                .save_h
+                                .min((area.y + avail_main_h).saturating_sub(save_y));
+                            self.render_save_to_panel(
+                                Rect::new(cx, save_y, cw, save_h),
+                                buf,
+                                theme,
+                                flash_danger,
+                            );
+                            save_y + save_h
+                        } else {
+                            ly
+                        }
                     } else {
                         ly
                     }
@@ -763,9 +850,7 @@ impl AppState {
                     return;
                 }
 
-                let bar_total_w = 50u16
-                    .min(area.width.saturating_sub(4))
-                    .max(16.min(area.width));
+                let bar_total_w = downloading_bar_width(area.width, area.width);
                 let bar_cells = bar_total_w.saturating_sub(5) as usize;
                 let bar_x = area.x + (area.width.saturating_sub(bar_total_w)) / 2;
                 let sp = spinner_char(self.spinner_tick);
@@ -842,9 +927,10 @@ impl AppState {
 
                 // Live network speed sparkline panel beneath the progress section.
                 let spark_y = area.y + 6;
-                if spark_y + 5 <= area.bottom() && bar_total_w >= 26 {
+                let spark_h = if area.height >= 13 { 7 } else { 5 };
+                if spark_y + spark_h <= area.bottom() && bar_total_w >= 26 {
                     render_speed_sparkline_panel(
-                        Rect::new(bar_x, spark_y, bar_total_w, 5),
+                        Rect::new(bar_x, spark_y, bar_total_w, spark_h),
                         buf,
                         &self.speed_samples,
                         current_speed,
@@ -1124,6 +1210,83 @@ impl AppState {
         );
     }
 
+    fn render_save_to_panel(&mut self, area: Rect, buf: &mut Buffer, theme: Theme, _flash: bool) {
+        if area.width < 8 || area.height < 3 {
+            return;
+        }
+        Panel {
+            title: "Save to",
+            theme,
+        }
+        .render(area, buf);
+        self.hit_map.push(area, ClickAction::EditOutDir);
+
+        let inner = Panel::inner(area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        let hovered = self.hovered_action == Some(ClickAction::EditOutDir);
+        let row_style = if hovered {
+            theme.hover_row_style()
+        } else {
+            theme.primary_style()
+        };
+        let row_bg = row_style.bg.unwrap_or(theme.background);
+        if hovered {
+            for fx in inner.x..inner.right() {
+                if let Some(cell) = buf.cell_mut((fx, inner.y)) {
+                    cell.set_symbol(" ");
+                    cell.set_style(row_style);
+                }
+            }
+        }
+
+        let (key_part, label_part) = if inner.width >= 26 {
+            ("[d]", " choose")
+        } else if inner.width >= 16 {
+            ("[d]", "")
+        } else {
+            ("", "")
+        };
+        let hint_w = key_part.width() + label_part.width();
+        let right_w = if hint_w == 0 { 0 } else { hint_w + 2 };
+
+        let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+        let path_budget = (inner.width as usize).saturating_sub(right_w);
+        let path_text = shorten_path(
+            &self.out_dir.to_string_lossy(),
+            home.as_deref(),
+            path_budget,
+        );
+        write_str(
+            buf,
+            inner.x,
+            inner.y,
+            inner.right().saturating_sub(right_w as u16),
+            &path_text,
+            row_style,
+        );
+
+        if hint_w > 0 {
+            let hx = inner.right().saturating_sub(hint_w as u16);
+            let key_style = if hovered {
+                theme.bold_accent_style().bg(row_bg)
+            } else {
+                theme.accent_style()
+            };
+            let label_style = if hovered {
+                theme.bold_primary_style().bg(row_bg)
+            } else {
+                theme.secondary_style()
+            };
+            let lx = write_str(buf, hx, inner.y, inner.right(), key_part, key_style);
+            if !label_part.is_empty() {
+                write_str(buf, lx, inner.y, inner.right(), label_part, label_style);
+            }
+        }
+    }
+
     fn info_title(&self) -> String {
         if !self.pending_entries.is_empty() {
             let pl_title = self
@@ -1284,28 +1447,80 @@ impl AppState {
                 });
                 v
             }
-            Phase::Picking { .. } => vec![
-                ShortcutItem {
-                    key: "↑↓",
-                    label: "Choose",
-                    action: None,
-                },
-                ShortcutItem {
-                    key: "↵",
-                    label: "Pakuru",
-                    action: Some(ClickAction::Confirm),
-                },
-                ShortcutItem {
-                    key: "esc",
-                    label: "Back",
-                    action: Some(ClickAction::BackOrCancel),
-                },
-                ShortcutItem {
-                    key: "^c",
-                    label: "Quit",
-                    action: Some(ClickAction::Quit),
-                },
-            ],
+            Phase::Picking { .. } => {
+                if let Some(ref fp) = self.folder_picker {
+                    if fp.input_mode != FolderInputMode::Browse {
+                        vec![
+                            ShortcutItem {
+                                key: "↵",
+                                label: "Save",
+                                action: Some(ClickAction::Confirm),
+                            },
+                            ShortcutItem {
+                                key: "esc",
+                                label: "Back",
+                                action: Some(ClickAction::BackOrCancel),
+                            },
+                            ShortcutItem {
+                                key: "^c",
+                                label: "Quit",
+                                action: Some(ClickAction::Quit),
+                            },
+                        ]
+                    } else {
+                        vec![
+                            ShortcutItem {
+                                key: "↑↓",
+                                label: "Move",
+                                action: None,
+                            },
+                            ShortcutItem {
+                                key: "↵",
+                                label: "Open/Use",
+                                action: Some(ClickAction::Confirm),
+                            },
+                            ShortcutItem {
+                                key: "←",
+                                label: "Up",
+                                action: None,
+                            },
+                            ShortcutItem {
+                                key: "esc",
+                                label: "Back",
+                                action: Some(ClickAction::BackOrCancel),
+                            },
+                            ShortcutItem {
+                                key: "^c",
+                                label: "Quit",
+                                action: Some(ClickAction::Quit),
+                            },
+                        ]
+                    }
+                } else {
+                    vec![
+                        ShortcutItem {
+                            key: "↑↓",
+                            label: "Choose",
+                            action: None,
+                        },
+                        ShortcutItem {
+                            key: "↵",
+                            label: "Pakuru",
+                            action: Some(ClickAction::Confirm),
+                        },
+                        ShortcutItem {
+                            key: "esc",
+                            label: "Back",
+                            action: Some(ClickAction::BackOrCancel),
+                        },
+                        ShortcutItem {
+                            key: "^c",
+                            label: "Quit",
+                            action: Some(ClickAction::Quit),
+                        },
+                    ]
+                }
+            }
             Phase::Done { .. } => vec![ShortcutItem {
                 key: "^c",
                 label: "Quit",
@@ -1375,57 +1590,6 @@ fn render_done_actions(
         ClickAction::CopyPath,
     ));
     render_pill_row(area, buf, &pills, hovered, theme, hit_map);
-}
-
-fn render_pill_row(
-    area: Rect,
-    buf: &mut Buffer,
-    pills: &[(String, String, bool, ClickAction)],
-    hovered: Option<ClickAction>,
-    theme: Theme,
-    hit_map: &mut HitMap,
-) {
-    if area.width == 0 || area.height == 0 || pills.is_empty() {
-        return;
-    }
-    let sep = "   ";
-    let sep_w = sep.width();
-    let total_w: usize = pills
-        .iter()
-        .map(|(k, l, _, _)| k.width() + 2 + 1 + l.width())
-        .sum::<usize>()
-        + sep_w * pills.len().saturating_sub(1);
-
-    let mut x = area.x + (area.width.saturating_sub(total_w as u16)) / 2;
-    let y = area.y;
-
-    for (i, (key, label, active, action)) in pills.iter().enumerate() {
-        if i > 0 {
-            x = write_str(buf, x, y, area.right(), sep, theme.secondary_style());
-        }
-        let is_hovered = hovered == Some(*action);
-        let key_badge = format!("[{key}]");
-        let key_style = if is_hovered {
-            theme.pill_style(true, true)
-        } else if *active {
-            theme.bold_accent_style()
-        } else {
-            theme.accent_style()
-        };
-        let label_style = if is_hovered {
-            theme.bold_primary_style()
-        } else if *active {
-            theme.primary_style()
-        } else {
-            theme.secondary_style()
-        };
-
-        let item_x0 = x;
-        x = write_str(buf, x, y, area.right(), &key_badge, key_style);
-        x = write_str(buf, x, y, area.right(), " ", theme.secondary_style());
-        x = write_str(buf, x, y, area.right(), label, label_style);
-        hit_map.push(Rect::new(item_x0, y, x.saturating_sub(item_x0), 1), *action);
-    }
 }
 
 fn render_choice_panel(

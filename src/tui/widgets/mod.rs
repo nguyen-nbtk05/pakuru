@@ -1,4 +1,5 @@
 pub mod chrome;
+pub mod folder_picker;
 pub mod framed_input;
 pub mod logo;
 pub mod panel;

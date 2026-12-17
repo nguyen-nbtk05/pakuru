@@ -17,6 +17,15 @@ pub enum TextInputAction {
 }
 
 /// Single-line Unicode-aware readline editor with history recall, selection, and paste auto-submit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EditSnapshot {
+    chars: Vec<char>,
+    cursor: usize,
+    anchor: Option<usize>,
+}
+
+const MAX_UNDO_HISTORY: usize = 64;
+
 #[derive(Debug, Clone)]
 pub struct TextInputState {
     chars: Vec<char>,
@@ -26,6 +35,8 @@ pub struct TextInputState {
     history_pos: Option<usize>,
     draft: String,
     scroll_idx: usize,
+    undo_stack: Vec<EditSnapshot>,
+    redo_stack: Vec<EditSnapshot>,
 }
 
 impl TextInputState {
@@ -38,6 +49,8 @@ impl TextInputState {
             history_pos: None,
             draft: String::new(),
             scroll_idx: 0,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -59,6 +72,21 @@ impl TextInputState {
         self.anchor = None;
         self.history_pos = None;
         self.scroll_idx = 0;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    /// Replaces the text while recording the prior state for `Ctrl+Z` undo.
+    pub fn set_value_undoable(&mut self, text: &str) {
+        if self.value() == text {
+            return;
+        }
+        self.push_undo_snapshot();
+        self.chars = text.chars().collect();
+        self.cursor = self.chars.len();
+        self.anchor = None;
+        self.history_pos = None;
+        self.scroll_idx = 0;
     }
 
     pub fn set_history(&mut self, history: Vec<String>) {
@@ -73,6 +101,55 @@ impl TextInputState {
         self.history_pos = None;
         self.draft.clear();
         self.scroll_idx = 0;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    fn snapshot(&self) -> EditSnapshot {
+        EditSnapshot {
+            chars: self.chars.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        }
+    }
+
+    fn push_undo_snapshot(&mut self) {
+        let snap = self.snapshot();
+        if self.undo_stack.last() != Some(&snap) {
+            if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+                self.undo_stack.remove(0);
+            }
+            self.undo_stack.push(snap);
+        }
+        self.redo_stack.clear();
+    }
+
+    fn restore_snapshot(&mut self, snap: EditSnapshot) {
+        self.chars = snap.chars;
+        self.cursor = snap.cursor.min(self.chars.len());
+        self.anchor = snap.anchor.map(|a| a.min(self.chars.len()));
+        self.history_pos = None;
+        self.scroll_idx = 0;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        let current = self.snapshot();
+        self.redo_stack.push(current);
+        self.restore_snapshot(prev);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let current = self.snapshot();
+        self.undo_stack.push(current);
+        self.restore_snapshot(next);
+        true
     }
 
     fn selection(&self) -> Option<(usize, usize)> {
@@ -99,6 +176,7 @@ impl TextInputState {
         let start = start.min(self.chars.len());
         let end = end.min(self.chars.len());
         if start < end {
+            self.push_undo_snapshot();
             self.chars.drain(start..end);
         }
         self.cursor = start;
@@ -268,6 +346,21 @@ impl TextInputState {
                         let start = self.word_left(base);
                         self.remove_range(start, end);
                     }
+                    'z' if shift => {
+                        if !self.redo() {
+                            return TextInputAction::Ignored;
+                        }
+                    }
+                    'z' => {
+                        if !self.undo() {
+                            return TextInputAction::Ignored;
+                        }
+                    }
+                    'y' => {
+                        if !self.redo() {
+                            return TextInputAction::Ignored;
+                        }
+                    }
                     _ => return TextInputAction::Ignored,
                 }
                 return TextInputAction::Changed;
@@ -316,6 +409,7 @@ impl TextInputState {
     }
 
     fn insert_text(&mut self, text: &str, _is_paste: bool) {
+        self.push_undo_snapshot();
         let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
         let inserted: Vec<char> = text.chars().collect();
         let count = inserted.len();
@@ -524,5 +618,31 @@ mod tests {
             Theme::for_mode(crate::core::theme::ThemeMode::Auto),
         );
         assert!(input.scroll_idx > 0);
+    }
+
+    #[test]
+    fn ctrl_z_undoes_paste_edits_and_supports_redo() {
+        let mut input = TextInputState::new(vec![]);
+        input.handle_key(key(KeyCode::Char('a')));
+        input.handle_paste("https://youtu.be/dQw4w9WgXcQ");
+        assert_eq!(input.value(), "ahttps://youtu.be/dQw4w9WgXcQ");
+
+        let ctrl_z = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        let ctrl_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
+        assert_eq!(input.handle_key(ctrl_z), TextInputAction::Changed);
+        assert_eq!(input.value(), "a");
+
+        assert_eq!(input.handle_key(ctrl_y), TextInputAction::Changed);
+        assert_eq!(input.value(), "ahttps://youtu.be/dQw4w9WgXcQ");
+
+        input.set_value_undoable("https://example.com/tab-pasted");
+        assert_eq!(input.handle_key(ctrl_z), TextInputAction::Changed);
+        assert_eq!(input.value(), "ahttps://youtu.be/dQw4w9WgXcQ");
+
+        let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        input.handle_key(ctrl_u);
+        assert_eq!(input.value(), "");
+        assert_eq!(input.handle_key(ctrl_z), TextInputAction::Changed);
+        assert_eq!(input.value(), "ahttps://youtu.be/dQw4w9WgXcQ");
     }
 }

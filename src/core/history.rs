@@ -23,6 +23,8 @@ pub struct PersistedState {
     pub theme: Option<ThemeMode>,
     #[serde(default)]
     pub cookies_browser: Option<CookieBrowser>,
+    #[serde(default)]
+    pub default_out_dir: Option<PathBuf>,
 }
 
 pub fn config_dir() -> Option<PathBuf> {
@@ -133,6 +135,18 @@ pub fn save_cookies_preference_at(path: &Path, browser: Option<CookieBrowser>) {
     save_state_to(path, &state);
 }
 
+pub fn save_out_dir_preference(out_dir: &Path) {
+    if let Some(path) = state_file_path() {
+        save_out_dir_preference_at(&path, out_dir);
+    }
+}
+
+pub fn save_out_dir_preference_at(path: &Path, out_dir: &Path) {
+    let mut state = load_state_from(path);
+    state.default_out_dir = Some(out_dir.to_path_buf());
+    save_state_to(path, &state);
+}
+
 pub fn save_pakuru_update_state(checked_unix: u64, latest_version: Option<String>) {
     if let Some(path) = state_file_path() {
         save_pakuru_update_state_at(&path, checked_unix, latest_version);
@@ -218,6 +232,7 @@ mod tests {
             latest_pakuru_version: Some("v0.2.1".to_string()),
             theme: Some(ThemeMode::Dark),
             cookies_browser: Some(CookieBrowser::Chrome),
+            default_out_dir: Some(PathBuf::from("/tmp/videos")),
         };
         save_state_to(&file, &state);
         assert_eq!(load_state_from(&file), state);
@@ -225,6 +240,7 @@ mod tests {
         // Updating preferences preserves existing fields and handles legacy files.
         save_theme_preference_at(&file, ThemeMode::Light);
         save_cookies_preference_at(&file, Some(CookieBrowser::Firefox));
+        save_out_dir_preference_at(&file, Path::new("/tmp/music"));
         save_pakuru_update_state_at(&file, 1_700_010_000, Some("v0.3.0".to_string()));
         let updated = load_state_from(&file);
         assert_eq!(updated.last_ytdlp_update_check_unix, 1_700_000_000);
@@ -232,6 +248,10 @@ mod tests {
         assert_eq!(updated.latest_pakuru_version.as_deref(), Some("v0.3.0"));
         assert_eq!(updated.theme, Some(ThemeMode::Light));
         assert_eq!(updated.cookies_browser, Some(CookieBrowser::Firefox));
+        assert_eq!(
+            updated.default_out_dir.as_deref(),
+            Some(Path::new("/tmp/music"))
+        );
 
         let legacy = dir.join("legacy-state.json");
         fs::write(&legacy, "{\"last_ytdlp_update_check_unix\": 42}\n").unwrap();
@@ -241,6 +261,7 @@ mod tests {
         assert_eq!(loaded_legacy.latest_pakuru_version, None);
         assert_eq!(loaded_legacy.theme, None);
         assert_eq!(loaded_legacy.cookies_browser, None);
+        assert_eq!(loaded_legacy.default_out_dir, None);
 
         assert!(should_check_ytdlp_update(1_700_000_000, 0));
         assert!(!should_check_ytdlp_update(1_700_100_000, 1_700_000_000));

@@ -12,8 +12,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::core::clipboard::write_clipboard;
+use crate::core::folder_picker::{NativeFolderOutcome, pick_folder_native};
 use crate::core::history::{
-    add_to_history, load_history, save_cookies_preference, save_theme_preference,
+    add_to_history, load_history, save_cookies_preference, save_out_dir_preference,
+    save_theme_preference,
 };
 use crate::core::opener::{open_file, open_folder_or_reveal};
 use crate::core::options::{CookieBrowser, SubtitleMode, TimeRange, parse_time_range};
@@ -28,6 +30,7 @@ use crate::engine::ytdlp::{
     download, ensure_ytdlp, is_cancelled, probe,
 };
 use crate::tui::hit_map::{ClickAction, HitMap};
+use crate::tui::widgets::folder_picker::{FolderActivation, FolderInputMode, FolderPickerState};
 use crate::tui::widgets::logo::LogoAnimator;
 use crate::tui::widgets::playlist_picker::PlaylistPickerState;
 use crate::tui::widgets::text_input::TextInputState;
@@ -52,6 +55,7 @@ pub struct TuiLaunchConfig {
     pub initial_subs: SubtitleMode,
     pub initial_section: Option<TimeRange>,
     pub out_dir: PathBuf,
+    pub out_dir_overridden: bool,
     pub force_no_playlist: bool,
     pub animated: bool,
     pub persist_prefs: bool,
@@ -107,6 +111,10 @@ pub enum AppEvent {
         thumb_id: u64,
         image: Option<Box<ReadyThumbnail>>,
     },
+    NativeFolderPicked {
+        request_id: u64,
+        result: Result<NativeFolderOutcome, String>,
+    },
     UpdateAvailable(String),
 }
 
@@ -152,6 +160,8 @@ pub struct AppState {
     pub url_input: TextInputState,
     pub clipboard_url: Option<String>,
     pub out_dir: PathBuf,
+    pub out_dir_overridden: bool,
+    pub folder_picker: Option<FolderPickerState>,
     pub force_no_playlist: bool,
     pub animated: bool,
     pub persist_prefs: bool,
@@ -187,6 +197,7 @@ pub struct AppState {
     thumb_id: u64,
     thumb_cancel: Option<CancellationToken>,
     thumb_task: Option<JoinHandle<()>>,
+    folder_task: Option<JoinHandle<()>>,
     tx: mpsc::UnboundedSender<AppEvent>,
 }
 
@@ -223,6 +234,8 @@ impl AppState {
             url_input: TextInputState::new(history),
             clipboard_url: config.clipboard_url,
             out_dir: config.out_dir,
+            out_dir_overridden: config.out_dir_overridden,
+            folder_picker: None,
             force_no_playlist: config.force_no_playlist,
             animated: config.animated,
             persist_prefs: config.persist_prefs,
@@ -267,6 +280,7 @@ impl AppState {
             thumb_id: 0,
             thumb_cancel: None,
             thumb_task: None,
+            folder_task: None,
             tx,
         };
 
@@ -310,6 +324,7 @@ impl AppState {
         if !self.pending_entries.is_empty() {
             return;
         }
+        self.cancel_folder_picker();
         self.clip_editing = true;
         self.clip_error = None;
         let current = self
@@ -345,6 +360,104 @@ impl AppState {
     pub fn cancel_clip_editor(&mut self) {
         self.clip_editing = false;
         self.clip_error = None;
+    }
+
+    pub fn open_folder_picker(&mut self) {
+        self.clip_editing = false;
+        self.clip_error = None;
+        self.hovered_action = None;
+        self.folder_picker = Some(FolderPickerState::new(&self.out_dir));
+    }
+
+    pub fn cancel_folder_picker(&mut self) {
+        if let Some(handle) = self.folder_task.take() {
+            handle.abort();
+        }
+        self.folder_picker = None;
+        self.hovered_action = None;
+    }
+
+    pub fn apply_chosen_out_dir(&mut self, dir: PathBuf) {
+        if let Some(handle) = self.folder_task.take() {
+            handle.abort();
+        }
+        let normalized: PathBuf = dir.components().collect();
+        self.out_dir = normalized;
+        self.folder_picker = None;
+        self.hovered_action = None;
+        if self.persist_prefs && !self.out_dir_overridden {
+            save_out_dir_preference(&self.out_dir);
+        }
+    }
+
+    pub fn confirm_current_folder_picker(&mut self) {
+        let Some(chosen) = self
+            .folder_picker
+            .as_ref()
+            .map(|fp| fp.current_dir.clone())
+        else {
+            return;
+        };
+        self.apply_chosen_out_dir(chosen);
+    }
+
+    pub fn activate_folder_picker_row(&mut self, idx: usize) {
+        let Some(ref mut fp) = self.folder_picker else {
+            return;
+        };
+        if let FolderActivation::Selected(path) = fp.activate_row(idx) {
+            self.apply_chosen_out_dir(path);
+        } else if fp.error.is_some() {
+            self.trigger_error_flash();
+        }
+    }
+
+    pub fn activate_folder_picker_preset(&mut self, idx: usize) {
+        let Some(ref mut fp) = self.folder_picker else {
+            return;
+        };
+        if let FolderActivation::Selected(path) = fp.activate_preset(idx) {
+            self.apply_chosen_out_dir(path);
+        } else if fp.error.is_some() {
+            self.trigger_error_flash();
+        }
+    }
+
+    pub fn commit_folder_picker_inline(&mut self) {
+        let Some(ref mut fp) = self.folder_picker else {
+            return;
+        };
+        if fp.input_mode == FolderInputMode::Browse {
+            return;
+        }
+        if let Some(chosen) = fp.commit_inline_input() {
+            self.apply_chosen_out_dir(chosen);
+        } else if fp.error.is_some() {
+            self.trigger_error_flash();
+        }
+    }
+
+    pub fn launch_native_folder_picker(&mut self) {
+        let Some(ref mut fp) = self.folder_picker else {
+            return;
+        };
+        if fp.waiting_native {
+            return;
+        }
+        fp.input_mode = FolderInputMode::Browse;
+        fp.waiting_native = true;
+        fp.error = None;
+        fp.native_request_id = fp.native_request_id.wrapping_add(1);
+        let request_id = fp.native_request_id;
+        let start_dir = fp.current_dir.clone();
+        if let Some(handle) = self.folder_task.take() {
+            handle.abort();
+        }
+        let tx = self.tx.clone();
+        self.folder_task = Some(tokio::spawn(async move {
+            let result = pick_folder_native(&start_dir).await;
+            let _ = tx.send(AppEvent::NativeFolderPicked { request_id, result });
+        }));
     }
 
     pub fn set_toast(&mut self, msg: impl Into<String>, is_error: bool) {
@@ -498,10 +611,15 @@ impl AppState {
 
         let thumb_loading = matches!(self.phase, Phase::Picking { .. })
             && matches!(self.thumbnail, ThumbnailState::Loading);
+        let native_folder_waiting = self
+            .folder_picker
+            .as_ref()
+            .is_some_and(|fp| fp.waiting_native);
         let spinner_active = matches!(
             self.phase,
             Phase::Probing { .. } | Phase::Downloading { .. }
-        ) || thumb_loading;
+        ) || thumb_loading
+            || native_folder_waiting;
         if spinner_active {
             let since = now.saturating_duration_since(self.last_spinner_step);
             if since >= SPINNER_INTERVAL {
@@ -594,6 +712,7 @@ impl AppState {
     pub async fn shutdown(&mut self) {
         self.cancel_background();
         self.cancel_thumbnail();
+        self.cancel_folder_picker();
         if let Some(handle) = self.active_task.take() {
             let _ = tokio::time::timeout(Duration::from_millis(350), handle).await;
         }
@@ -617,6 +736,7 @@ impl AppState {
         self.peak_speed = 0.0;
         self.clip_editing = false;
         self.clip_error = None;
+        self.cancel_folder_picker();
         self.hovered_action = None;
         self.displayed_progress = 0.0;
         self.done_entered_at = None;
@@ -627,7 +747,7 @@ impl AppState {
         let kept = self.url.clone();
         self.reset_to_input();
         if !kept.is_empty() {
-            self.url_input.set_value(&kept);
+            self.url_input.set_value_undoable(&kept);
         }
     }
 
@@ -760,6 +880,7 @@ impl AppState {
                         self.playlist_backup = None;
                         self.clip_editing = false;
                         self.clip_error = None;
+                        self.cancel_folder_picker();
                         self.hovered_action = None;
                         self.list_entered_at = Instant::now();
                         self.phase = Phase::Picking { highlight: 0 };
@@ -887,6 +1008,23 @@ impl AppState {
                         Some(img) => ThumbnailState::Ready(img),
                         None => ThumbnailState::Failed,
                     };
+                }
+            }
+            AppEvent::NativeFolderPicked { request_id, result } => {
+                let Some(ref mut fp) = self.folder_picker else {
+                    return;
+                };
+                if fp.native_request_id != request_id {
+                    return;
+                }
+                fp.waiting_native = false;
+                match result {
+                    Ok(NativeFolderOutcome::Picked(path)) => self.apply_chosen_out_dir(path),
+                    Ok(NativeFolderOutcome::Canceled) => {}
+                    Err(err) => {
+                        fp.error = Some(err);
+                        self.trigger_error_flash();
+                    }
                 }
             }
             AppEvent::UpdateAvailable(tag) => {
@@ -1122,7 +1260,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
@@ -1143,6 +1281,7 @@ mod tests {
                 initial_subs: SubtitleMode::Off,
                 initial_section: None,
                 out_dir: PathBuf::from("/tmp/pakuru-test"),
+                out_dir_overridden: false,
                 force_no_playlist: false,
                 animated: false,
                 persist_prefs: false,
@@ -1666,5 +1805,201 @@ mod tests {
         let toast_msg = app.toast.as_ref().map(|(m, _, _)| m.as_str()).unwrap_or("");
         assert!(toast_msg.contains("v0.2.1"));
         assert!(toast_msg.contains("pakuru --update"));
+    }
+
+    #[test]
+    fn save_to_box_opens_hybrid_folder_picker_and_updates_out_dir() {
+        let root = std::env::temp_dir().join(format!("pakuru-save-box-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let child = root.join("Anime");
+        std::fs::create_dir_all(&child).unwrap();
+
+        let (mut app, _rx) = make_app();
+        app.out_dir = root.clone();
+        let info = VideoInfo {
+            title: "Save Path Test".into(),
+            uploader: Some("Channel".into()),
+            duration: Some(90.0),
+            webpage_url: None,
+            extractor_key: Some("Youtube".into()),
+            thumbnail: None,
+            view_count: None,
+            upload_date: None,
+            formats: None,
+        };
+        app.choices = build_choices(&info);
+        app.video_info = Some(info);
+        app.phase = Phase::Picking { highlight: 0 };
+
+        let buf = render_at(&mut app, 100, 30);
+        let text = buf_text(&buf);
+        assert!(text.contains("Save to"));
+        assert!(text.contains("[d] choose"));
+
+        // Press 'd' to open the TUI folder browser.
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::NONE,
+        )));
+        assert!(app.folder_picker.is_some());
+        let browse_buf = render_at(&mut app, 100, 30);
+        let browse_text = buf_text(&browse_buf);
+        assert!(browse_text.contains("Use this folder"));
+        assert!(browse_text.contains("System picker"));
+        assert!(browse_text.contains("Anime/"));
+
+        // Open manual path prompt ('e'), cycle presets via Tab, and undo via Ctrl+Z.
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('e'),
+            KeyModifiers::NONE,
+        )));
+        let before_tab = app.folder_picker.as_ref().unwrap().text_input.value();
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Tab,
+            KeyModifiers::NONE,
+        )));
+        assert_ne!(
+            app.folder_picker.as_ref().unwrap().text_input.value(),
+            before_tab
+        );
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('z'),
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(
+            app.folder_picker.as_ref().unwrap().text_input.value(),
+            before_tab
+        );
+
+        // Reject existing regular file as destination.
+        let file_probe = root.join("regular-file.txt");
+        std::fs::write(&file_probe, b"x").unwrap();
+        app.folder_picker
+            .as_mut()
+            .unwrap()
+            .text_input
+            .set_value(&file_probe.to_string_lossy());
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )));
+        assert!(app.folder_picker.as_ref().unwrap().error.is_some());
+
+        // Commit valid custom directory from EditPath prompt.
+        let custom_dir = root.join("CustomOut");
+        app.folder_picker
+            .as_mut()
+            .unwrap()
+            .text_input
+            .set_value(&custom_dir.to_string_lossy());
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )));
+        assert!(app.folder_picker.is_none());
+        assert_eq!(app.out_dir, custom_dir);
+
+        // Clicking EditOutDir opens folder picker, and NativeFolderPicked updates out_dir.
+        app.dispatch_click(ClickAction::EditOutDir);
+        assert!(app.folder_picker.is_some());
+        {
+            let fp = app.folder_picker.as_mut().unwrap();
+            fp.waiting_native = true;
+            fp.native_request_id = 7;
+        }
+        app.handle_app_event(AppEvent::NativeFolderPicked {
+            request_id: 7,
+            result: Ok(NativeFolderOutcome::Picked(child.clone())),
+        });
+        assert!(app.folder_picker.is_none());
+        assert_eq!(app.out_dir, child);
+
+        // Esc cancels without altering out_dir.
+        app.dispatch_click(ClickAction::EditOutDir);
+        assert!(app.folder_picker.is_some());
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Esc,
+            KeyModifiers::NONE,
+        )));
+        assert!(app.folder_picker.is_none());
+        assert_eq!(app.out_dir, child);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renders_responsive_wide_terminal_and_wav_choice() {
+        let (mut app, _rx) = make_app();
+        let info = VideoInfo {
+            title: "Wide Terminal Responsive Render".into(),
+            uploader: Some("Creator".into()),
+            duration: Some(120.0),
+            webpage_url: None,
+            extractor_key: Some("Youtube".into()),
+            thumbnail: None,
+            view_count: Some(50_000),
+            upload_date: Some("20261217".into()),
+            formats: None,
+        };
+        app.choices = build_choices(&info);
+        app.video_info = Some(info);
+        app.phase = Phase::Picking { highlight: 0 };
+
+        let wide_pick = render_at(&mut app, 180, 50);
+        let wide_text = buf_text(&wide_pick);
+        assert!(wide_text.contains("Audio only · MP3"));
+        assert!(wide_text.contains("Audio only · WAV"));
+        assert!(wide_text.contains("Save to"));
+        // Verify Download panel stretches wider than the old 44-col hard cap on wide terminals.
+        assert!(wide_text.contains("────────────────────────────────────────"));
+
+        app.phase = Phase::Downloading {
+            choice: app.choices.last().unwrap().clone(),
+            video_index: 0,
+            video_total: 1,
+            video_title: "Wide Audio".into(),
+            progress: Some(DownloadProgress {
+                downloaded_bytes: 5_000_000.0,
+                total_bytes: Some(10_000_000.0),
+                speed: Some(1_000_000.0),
+                eta: Some(5.0),
+                part: 0,
+                total_parts: 1,
+            }),
+            processing: false,
+            refreshing: false,
+            status_override: None,
+        };
+        render_at(&mut app, 180, 50);
+    }
+
+    #[test]
+    fn home_ctrl_z_undoes_tab_paste_and_cancel_kept_url_silently() {
+        let (mut app, _rx) = make_app();
+        let home_buf = render_at(&mut app, 100, 30);
+        let home_text = buf_text(&home_buf);
+        // Ctrl+Z stays a hidden mechanism and must not appear in footer hints.
+        assert!(!home_text.contains("^z"));
+
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Tab,
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(app.url_input.value(), "https://youtu.be/dQw4w9WgXcQ");
+
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('z'),
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.url_input.value(), "");
+
+        app.url = "https://youtu.be/dQw4w9WgXcQ".into();
+        app.cancel_run_keep_url();
+        assert_eq!(app.url_input.value(), "https://youtu.be/dQw4w9WgXcQ");
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('z'),
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.url_input.value(), "");
     }
 }

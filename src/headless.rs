@@ -12,19 +12,23 @@ use crate::core::platforms::{is_hybrid_video_playlist_url, is_probably_url};
 use crate::engine::ffmpeg::ensure_ffmpeg;
 use crate::engine::ytdlp::{
     DownloadChoice, DownloadEvent, DownloadOptions, DownloadProgress, ProbeMode, ProbeOutput,
-    TempInfoJson, best_video_choice, default_out_dir, download, ensure_ytdlp, is_cancelled,
-    mp3_audio_choice, probe,
+    TempInfoJson, best_video_choice, download, ensure_ytdlp, is_cancelled, mp3_audio_choice,
+    probe, wav_audio_choice,
 };
 
-/// Executes scriptable non-TUI mode (`--best` or `--mp3`).
+/// Executes scriptable non-TUI mode (`--best`, `--mp3`, or `--wav`).
 /// Status/progress go to `stderr`; completed filepaths go to `stdout` (one per line).
-pub async fn run(cli: &Cli, saved_cookies: Option<CookieBrowser>) -> Result<()> {
+pub async fn run(
+    cli: &Cli,
+    saved_cookies: Option<CookieBrowser>,
+    default_dir: PathBuf,
+) -> Result<()> {
     let raw_url = cli
         .url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("a URL is required when using --best or --mp3."))?;
+        .ok_or_else(|| anyhow!("a URL is required when using --best, --mp3, or --wav."))?;
 
     if !is_probably_url(raw_url) {
         return Err(anyhow!("that doesn't look like a link: {raw_url}"));
@@ -40,9 +44,11 @@ pub async fn run(cli: &Cli, saved_cookies: Option<CookieBrowser>) -> Result<()> 
         .transpose()
         .map_err(|msg| anyhow!("invalid --section: {msg}"))?;
 
-    let out_dir = cli.output.clone().unwrap_or_else(default_out_dir);
+    let out_dir = cli.output.clone().unwrap_or(default_dir);
     let choice = if cli.mp3 {
         mp3_audio_choice(None)
+    } else if cli.wav {
+        wav_audio_choice(None)
     } else {
         best_video_choice()
     };

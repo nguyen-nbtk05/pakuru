@@ -69,7 +69,7 @@ pub async fn run_tui(config: TuiLaunchConfig) -> Result<TuiOutcome> {
     let is_tty = io::stdout().is_terminal() && io::stdin().is_terminal();
     if !is_tty {
         anyhow::bail!(
-            "interactive mode requires a TTY. Use `--best <url>` or `--mp3 <url>` for non-interactive runs."
+            "interactive mode requires a TTY. Use `--best <url>`, `--mp3 <url>`, or `--wav <url>` for non-interactive runs."
         );
     }
 

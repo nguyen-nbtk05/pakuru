@@ -1,6 +1,6 @@
 [package]
 name = "pakuru"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "Pakuru any video from YouTube, X, Instagram, Threads & 1800+ sites — Right from your terminal. Paste. Pakuru. Done!"
 license = "MIT"

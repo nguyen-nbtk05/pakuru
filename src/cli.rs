@@ -45,12 +45,16 @@ pub struct Cli {
     pub output: Option<PathBuf>,
 
     /// Skip the picker and download best available MP4 directly (scriptable mode)
-    #[arg(long, conflicts_with = "mp3")]
+    #[arg(long, conflicts_with_all = ["mp3", "wav"])]
     pub best: bool,
 
     /// Skip the picker and download audio-only MP3 directly (scriptable mode)
-    #[arg(long, conflicts_with = "best")]
+    #[arg(long, conflicts_with_all = ["best", "wav"])]
     pub mp3: bool,
+
+    /// Skip the picker and download audio-only WAV directly (scriptable mode)
+    #[arg(long, conflicts_with_all = ["best", "mp3"])]
+    pub wav: bool,
 
     /// Treat hybrid video+playlist URLs as a playlist in scriptable mode
     #[arg(long, conflicts_with = "no_playlist")]
@@ -70,9 +74,9 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Returns true when running in scriptable non-TUI mode (`--best` or `--mp3`).
+    /// Returns true when running in scriptable non-TUI mode (`--best`, `--mp3`, or `--wav`).
     pub fn is_headless(&self) -> bool {
-        self.best || self.mp3
+        self.best || self.mp3 || self.wav
     }
 }
 
@@ -176,6 +180,14 @@ mod tests {
         assert_eq!(custom_subs.subs.as_deref(), Some("all"));
 
         assert!(Cli::try_parse_from(["pakuru", "--best", "--mp3", "https://example.com"]).is_err());
+        assert!(Cli::try_parse_from(["pakuru", "--best", "--wav", "https://example.com"]).is_err());
+        assert!(Cli::try_parse_from(["pakuru", "--mp3", "--wav", "https://example.com"]).is_err());
+
+        let wav = Cli::try_parse_from(["pakuru", "--wav", "https://example.com/audio"]).unwrap();
+        assert!(wav.wav);
+        assert!(!wav.best);
+        assert!(!wav.mp3);
+        assert!(wav.is_headless());
         assert!(
             Cli::try_parse_from([
                 "pakuru",

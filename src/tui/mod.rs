@@ -20,6 +20,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
+use crate::engine::update::check_pakuru_update_if_due;
 use crate::tui::app::{AppEvent, AppState, TuiLaunchConfig, TuiOutcome};
 use crate::tui::widgets::thumbnail::detect_graphics_picker;
 
@@ -83,6 +84,12 @@ pub async fn run_tui(config: TuiLaunchConfig) -> Result<TuiOutcome> {
     terminal.clear()?;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    let update_tx = tx.clone();
+    tokio::spawn(async move {
+        if let Some(tag) = check_pakuru_update_if_due().await {
+            let _ = update_tx.send(AppEvent::UpdateAvailable(tag));
+        }
+    });
     let mut app = AppState::new(config, tx, image_picker);
 
     let mut events = EventStream::new();

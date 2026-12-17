@@ -60,7 +60,7 @@ pub struct Cli {
     #[arg(long, conflicts_with = "playlist")]
     pub no_playlist: bool,
 
-    /// Update the bundled yt-dlp binary in ~/.pakuru/bin
+    /// Update pakuru and the bundled yt-dlp binary
     #[arg(long)]
     pub update: bool,
 

@@ -290,6 +290,12 @@ impl AppState {
                 Phase::Input { .. } => {}
             },
             ClickAction::CycleTheme => self.cycle_theme(),
+            ClickAction::UpdateNotice => {
+                if let Some(ref ver) = self.available_update {
+                    let msg = format!("Update {ver} available — run `pakuru --update`");
+                    self.set_toast(msg, false);
+                }
+            }
             ClickAction::Quit => self.should_quit = true,
         }
     }

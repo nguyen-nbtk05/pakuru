@@ -55,12 +55,14 @@ pub struct TuiLaunchConfig {
     pub force_no_playlist: bool,
     pub animated: bool,
     pub persist_prefs: bool,
+    pub initial_update_available: Option<String>,
 }
 
 /// Result returned when the TUI exits so `main` can print downloaded file paths.
 #[derive(Debug, Default, Clone)]
 pub struct TuiOutcome {
     pub filepaths: Vec<PathBuf>,
+    pub available_update: Option<String>,
 }
 
 /// Asynchronous notifications sent from background probe/download tasks to the TUI loop.
@@ -105,6 +107,7 @@ pub enum AppEvent {
         thumb_id: u64,
         image: Option<Box<ReadyThumbnail>>,
     },
+    UpdateAvailable(String),
 }
 
 #[derive(Debug)]
@@ -175,6 +178,7 @@ pub struct AppState {
     pub error_flash_until: Option<Instant>,
     pub done_entered_at: Option<Instant>,
     pub toast: Option<(String, bool, Instant)>,
+    pub available_update: Option<String>,
     pub should_quit: bool,
     pub outcome: TuiOutcome,
     active_run_id: u64,
@@ -251,8 +255,12 @@ impl AppState {
             error_flash_until: None,
             done_entered_at: None,
             toast: None,
+            available_update: config.initial_update_available.clone(),
             should_quit: false,
-            outcome: TuiOutcome::default(),
+            outcome: TuiOutcome {
+                filepaths: Vec::new(),
+                available_update: config.initial_update_available,
+            },
             active_run_id: 0,
             active_cancel: None,
             active_task: None,
@@ -881,6 +889,10 @@ impl AppState {
                     };
                 }
             }
+            AppEvent::UpdateAvailable(tag) => {
+                self.outcome.available_update = Some(tag.clone());
+                self.available_update = Some(tag);
+            }
         }
     }
 
@@ -1134,6 +1146,7 @@ mod tests {
                 force_no_playlist: false,
                 animated: false,
                 persist_prefs: false,
+                initial_update_available: None,
             },
             tx,
             None,
@@ -1522,19 +1535,20 @@ mod tests {
         assert!(err_screen.contains("Browser login"));
     }
 
+    fn buf_text(buf: &Buffer) -> String {
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     #[test]
     fn renders_outer_frame_preview_thumbnail_and_speed_sparkline() {
         let (mut app, _rx) = make_app();
-        let buf_text = |buf: &Buffer| -> String {
-            (0..buf.area.height)
-                .map(|y| {
-                    (0..buf.area.width)
-                        .map(|x| buf[(x, y)].symbol())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
 
         // 1. Input screen: outer frame + top bar (left brand, right out_dir) + bottom bar
         let input_buf = render_at(&mut app, 100, 30);
@@ -1634,5 +1648,23 @@ mod tests {
                 .iter()
                 .any(|bar| dl_text.contains(bar))
         );
+    }
+
+    #[test]
+    fn displays_in_tui_update_notice_and_handles_click() {
+        let (mut app, _rx) = make_app();
+        app.clipboard_url = None;
+        app.handle_app_event(AppEvent::UpdateAvailable("v0.2.1".to_string()));
+
+        let home_buf = render_at(&mut app, 100, 30);
+        let home_text = buf_text(&home_buf);
+        assert!(home_text.contains("↑ v0.2.1"));
+        assert!(home_text.contains("pakuru --update"));
+        assert_eq!(app.outcome.available_update.as_deref(), Some("v0.2.1"));
+
+        app.dispatch_click(ClickAction::UpdateNotice);
+        let toast_msg = app.toast.as_ref().map(|(m, _, _)| m.as_str()).unwrap_or("");
+        assert!(toast_msg.contains("v0.2.1"));
+        assert!(toast_msg.contains("pakuru --update"));
     }
 }

@@ -8,12 +8,17 @@ use crate::core::theme::ThemeMode;
 
 const HISTORY_LIMIT: usize = 50;
 pub const YTDLP_UPDATE_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
+pub const PAKURU_UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 /// Persistent non-history metadata stored alongside `history.json`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedState {
     #[serde(default)]
     pub last_ytdlp_update_check_unix: u64,
+    #[serde(default)]
+    pub last_pakuru_update_check_unix: u64,
+    #[serde(default)]
+    pub latest_pakuru_version: Option<String>,
     #[serde(default)]
     pub theme: Option<ThemeMode>,
     #[serde(default)]
@@ -128,9 +133,31 @@ pub fn save_cookies_preference_at(path: &Path, browser: Option<CookieBrowser>) {
     save_state_to(path, &state);
 }
 
+pub fn save_pakuru_update_state(checked_unix: u64, latest_version: Option<String>) {
+    if let Some(path) = state_file_path() {
+        save_pakuru_update_state_at(&path, checked_unix, latest_version);
+    }
+}
+
+pub fn save_pakuru_update_state_at(path: &Path, checked_unix: u64, latest_version: Option<String>) {
+    let mut state = load_state_from(path);
+    state.last_pakuru_update_check_unix = checked_unix;
+    if latest_version.is_some() {
+        state.latest_pakuru_version = latest_version;
+    }
+    save_state_to(path, &state);
+}
+
+fn should_check_interval(now_unix: u64, last_checked_unix: u64, interval_secs: u64) -> bool {
+    last_checked_unix == 0 || now_unix.saturating_sub(last_checked_unix) >= interval_secs
+}
+
 pub fn should_check_ytdlp_update(now_unix: u64, last_checked_unix: u64) -> bool {
-    last_checked_unix == 0
-        || now_unix.saturating_sub(last_checked_unix) >= YTDLP_UPDATE_INTERVAL_SECS
+    should_check_interval(now_unix, last_checked_unix, YTDLP_UPDATE_INTERVAL_SECS)
+}
+
+pub fn should_check_pakuru_update(now_unix: u64, last_checked_unix: u64) -> bool {
+    should_check_interval(now_unix, last_checked_unix, PAKURU_UPDATE_INTERVAL_SECS)
 }
 
 #[cfg(test)]
@@ -187,6 +214,8 @@ mod tests {
 
         let state = PersistedState {
             last_ytdlp_update_check_unix: 1_700_000_000,
+            last_pakuru_update_check_unix: 1_700_000_500,
+            latest_pakuru_version: Some("v0.2.1".to_string()),
             theme: Some(ThemeMode::Dark),
             cookies_browser: Some(CookieBrowser::Chrome),
         };
@@ -196,8 +225,11 @@ mod tests {
         // Updating preferences preserves existing fields and handles legacy files.
         save_theme_preference_at(&file, ThemeMode::Light);
         save_cookies_preference_at(&file, Some(CookieBrowser::Firefox));
+        save_pakuru_update_state_at(&file, 1_700_010_000, Some("v0.3.0".to_string()));
         let updated = load_state_from(&file);
         assert_eq!(updated.last_ytdlp_update_check_unix, 1_700_000_000);
+        assert_eq!(updated.last_pakuru_update_check_unix, 1_700_010_000);
+        assert_eq!(updated.latest_pakuru_version.as_deref(), Some("v0.3.0"));
         assert_eq!(updated.theme, Some(ThemeMode::Light));
         assert_eq!(updated.cookies_browser, Some(CookieBrowser::Firefox));
 
@@ -205,6 +237,8 @@ mod tests {
         fs::write(&legacy, "{\"last_ytdlp_update_check_unix\": 42}\n").unwrap();
         let loaded_legacy = load_state_from(&legacy);
         assert_eq!(loaded_legacy.last_ytdlp_update_check_unix, 42);
+        assert_eq!(loaded_legacy.last_pakuru_update_check_unix, 0);
+        assert_eq!(loaded_legacy.latest_pakuru_version, None);
         assert_eq!(loaded_legacy.theme, None);
         assert_eq!(loaded_legacy.cookies_browser, None);
 
@@ -212,6 +246,12 @@ mod tests {
         assert!(!should_check_ytdlp_update(1_700_100_000, 1_700_000_000));
         assert!(should_check_ytdlp_update(
             1_700_000_000 + YTDLP_UPDATE_INTERVAL_SECS,
+            1_700_000_000
+        ));
+        assert!(should_check_pakuru_update(1_700_000_000, 0));
+        assert!(!should_check_pakuru_update(1_700_010_000, 1_700_000_000));
+        assert!(should_check_pakuru_update(
+            1_700_000_000 + PAKURU_UPDATE_INTERVAL_SECS,
             1_700_000_000
         ));
 

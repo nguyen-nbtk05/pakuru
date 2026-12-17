@@ -14,16 +14,45 @@ use crate::core::clipboard::read_clipboard_url;
 use crate::core::history::load_state;
 use crate::core::options::{SubtitleMode, parse_time_range};
 use crate::core::theme::ThemeMode;
-use crate::engine::update::{UpdateOutcome, maybe_spawn_background_update, run_update_command};
+use crate::engine::update::{
+    CURRENT_PAKURU_VERSION, PakuruUpdateOutcome, UpdateOutcome, cleanup_old_executable_backup,
+    is_newer_version, maybe_spawn_background_update, normalize_version_tag, run_update_command,
+    update_pakuru,
+};
 use crate::engine::ytdlp::default_out_dir;
 use crate::tui::app::TuiLaunchConfig;
 
 #[tokio::main]
 async fn main() {
+    cleanup_old_executable_backup();
     let cli = Cli::parse();
 
     if cli.update {
         let cancel = CancellationToken::new();
+        let mut had_error = false;
+
+        match update_pakuru(&cancel).await {
+            Ok(PakuruUpdateOutcome::AlreadyLatest { version }) => {
+                println!("pakuru: already up to date ({version})");
+            }
+            Ok(PakuruUpdateOutcome::Updated {
+                path,
+                before,
+                after,
+            }) => {
+                println!("pakuru: updated {} ({before} -> {after})", path.display());
+            }
+            Ok(PakuruUpdateOutcome::UnsupportedPlatform { latest }) => {
+                println!(
+                    "pakuru: new release {latest} is available — install via GitHub Releases or cargo install."
+                );
+            }
+            Err(err) => {
+                eprintln!("pakuru: self-update failed: {err}");
+                had_error = true;
+            }
+        }
+
         match run_update_command(&cancel).await {
             Ok(UpdateOutcome::SystemManaged { path, version }) => {
                 let ver = version.unwrap_or_else(|| "unknown".into());
@@ -53,14 +82,23 @@ async fn main() {
                 );
             }
             Err(err) => {
-                eprintln!("pakuru: {err}");
-                std::process::exit(1);
+                eprintln!("pakuru: yt-dlp update failed: {err}");
+                had_error = true;
             }
+        }
+
+        if had_error {
+            std::process::exit(1);
         }
         return;
     }
 
     let persisted = load_state();
+    let initial_update_available = persisted
+        .latest_pakuru_version
+        .as_deref()
+        .filter(|latest| is_newer_version(CURRENT_PAKURU_VERSION, latest))
+        .map(normalize_version_tag);
     let effective_cookies = cli.cookies_from_browser.or(persisted.cookies_browser);
     let effective_theme = cli.theme.or(persisted.theme).unwrap_or(ThemeMode::Auto);
 
@@ -106,12 +144,16 @@ async fn main() {
         force_no_playlist: cli.no_playlist,
         animated: true,
         persist_prefs: true,
+        initial_update_available,
     })
     .await
     {
         Ok(outcome) => {
             for path in outcome.filepaths {
                 println!("✓ pakuru → {}", path.display());
+            }
+            if let Some(ver) = outcome.available_update {
+                eprintln!("↑ pakuru {ver} is available — run `pakuru --update` to upgrade");
             }
         }
         Err(err) => {

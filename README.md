@@ -61,13 +61,13 @@ FILE=$(pakuru --best https://youtu.be/dQw4w9WgXcQ)
 
 Scriptable mode writes progress to `stderr` and prints each saved file path on its own line to `stdout`. Hybrid `?v=...&list=...` links download only the single video by default so scripts do not pull an entire playlist by accident; pass `--playlist` to download all videos, or `--no-playlist` to force single-video mode on any link. The `--cookies-from-browser <browser>`, `--subs` (or `--subs=LANGS`), and `--section <START-END>` options work in both interactive and scriptable mode.
 
-### Updating `yt-dlp`
+### Updating
 
 ```sh
 pakuru --update
 ```
 
-This command updates the standalone `yt-dlp` binary managed inside `~/.pakuru/bin`. If you installed `yt-dlp` on your `PATH` through a system package manager, `pakuru` uses your system copy and leaves updates to you. When `pakuru` manages its own `yt-dlp`, it also checks for updates in the background at most once every 7 days.
+This command checks GitHub Releases for a newer `pakuru` binary (verifying `checksums.sha256` before replacing the executable) and updates the standalone `yt-dlp` binary managed inside `~/.pakuru/bin`. If you installed `yt-dlp` on your `PATH` through a system package manager, `pakuru` uses your system copy and leaves its updates to you. In interactive mode, `pakuru` checks once a day in the background for new `pakuru` releases and displays a subtle `↑ vX.Y.Z` notice in the TUI when an update is available, while checking its managed `yt-dlp` at most once every 7 days.
 
 ## How it works
 

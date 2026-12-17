@@ -18,6 +18,7 @@ pub enum ClickAction {
     Confirm,
     BackOrCancel,
     CycleTheme,
+    UpdateNotice,
     Quit,
 }
 

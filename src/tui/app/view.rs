@@ -87,6 +87,7 @@ impl AppState {
             ChromeOpts {
                 out_dir_display: &out_dir_str,
                 home_dir: home_dir.as_deref(),
+                update_available: self.available_update.as_deref(),
                 bottom_rows: hint_rows,
                 hovered: self.hovered_action,
                 theme,
@@ -339,6 +340,7 @@ impl AppState {
             Phase::Input { warning } => {
                 let has_sub = warning.is_some()
                     || self.toast.is_some()
+                    || self.available_update.is_some()
                     || (self.clipboard_url.is_some() && self.url_input.is_empty())
                     || (self.clipboard_url.is_some()
                         && self.clipboard_url.as_deref() == Some(self.url_input.value().as_str()));
@@ -454,6 +456,11 @@ impl AppState {
                     {
                         (
                             Some("From your clipboard — ↵ to pakuru it".to_string()),
+                            theme.accent_style(),
+                        )
+                    } else if let Some(ref ver) = self.available_update {
+                        (
+                            Some(format!("↑ {ver} available — run `pakuru --update` to upgrade")),
                             theme.accent_style(),
                         )
                     } else {

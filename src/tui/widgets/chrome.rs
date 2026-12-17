@@ -29,13 +29,14 @@ pub enum BreadcrumbStep {
 pub struct ChromeOpts<'a> {
     pub out_dir_display: &'a str,
     pub home_dir: Option<&'a str>,
+    pub update_available: Option<&'a str>,
     pub bottom_rows: u16,
     pub hovered: Option<ClickAction>,
     pub theme: Theme,
 }
 
 /// Renders the outer thin rounded frame with:
-/// - Top bar left: `◈ PAKURU vX.Y.Z` (clickable -> `GoHome`)
+/// - Top bar left: `◈ PAKURU vX.Y.Z` (+ optional `· ↑ vX.Y.Z` badge, clickable)
 /// - Top bar right: output directory only (e.g. `~/Downloads`)
 /// - Optional pinned bottom shortcut bar separated by a hairline `├───┤`
 pub fn render_outer_chrome(
@@ -47,6 +48,7 @@ pub fn render_outer_chrome(
     let ChromeOpts {
         out_dir_display,
         home_dir,
+        update_available,
         bottom_rows,
         hovered,
         theme,
@@ -109,6 +111,26 @@ pub fn render_outer_chrome(
         Rect::new(brand_x0, top_y, brand_x1.saturating_sub(brand_x0), 1),
         ClickAction::GoHome,
     );
+
+    if let Some(ver) = update_available {
+        let badge = format!("↑ {ver}");
+        let sep = " · ";
+        let needed = (sep.width() + badge.width()) as u16;
+        if x + needed + 18 <= brand_limit {
+            x = write_str(buf, x, top_y, brand_limit, sep, border_style);
+            let badge_x0 = x;
+            let badge_style = if hovered == Some(ClickAction::UpdateNotice) {
+                theme.pill_style(true, true)
+            } else {
+                theme.bold_accent_style()
+            };
+            x = write_str(buf, x, top_y, brand_limit, &badge, badge_style);
+            hit_map.push(
+                Rect::new(badge_x0, top_y, x.saturating_sub(badge_x0), 1),
+                ClickAction::UpdateNotice,
+            );
+        }
+    }
 
     if x < brand_limit {
         x = write_str(buf, x, top_y, brand_limit, " ", border_style);
@@ -362,6 +384,7 @@ mod tests {
                     ChromeOpts {
                         out_dir_display: "/home/nora/Downloads",
                         home_dir: Some("/home/nora"),
+                        update_available: Some("v0.2.1"),
                         bottom_rows: 1,
                         hovered: None,
                         theme,
@@ -374,6 +397,7 @@ mod tests {
         let buf = terminal.backend().buffer();
         let top_row: String = (0..80).map(|x| buf[(x, 0)].symbol()).collect();
         assert!(top_row.starts_with("╭─ ◈ PAKURU v"));
+        assert!(top_row.contains("↑ v0.2.1"));
         assert!(top_row.contains("~/Downloads"));
         assert!(top_row.ends_with("─╮"));
         assert_eq!(buf[(0, 17)].symbol(), "├");
@@ -383,6 +407,8 @@ mod tests {
         assert_eq!(layout.workspace, Rect::new(1, 1, 78, 16));
         assert_eq!(layout.bottom_bar, Rect::new(2, 18, 76, 1));
         assert_eq!(hit_map.hit_test(5, 0), Some(ClickAction::GoHome));
+        let badge_col = top_row.chars().take_while(|&c| c != '↑').count() as u16;
+        assert_eq!(hit_map.hit_test(badge_col, 0), Some(ClickAction::UpdateNotice));
     }
 
     #[test]

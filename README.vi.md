@@ -61,13 +61,13 @@ FILE=$(pakuru --best https://youtu.be/dQw4w9WgXcQ)
 
 Chế độ này ghi tiến độ ra `stderr` và in từng đường dẫn file hoàn tất ra `stdout` trên một dòng riêng để tiện nối lệnh trong shell. Với link ghép `?v=...&list=...`, `pakuru` mặc định chỉ tải video đơn để tránh script vô tình kéo cả trăm video trong playlist; thêm `--playlist` nếu muốn tải cả bộ, hoặc `--no-playlist` để luôn tải một video. Các cờ `--cookies-from-browser <trình duyệt>`, `--subs` (hoặc `--subs=LANGS`) và `--section <START-END>` dùng được cho cả TUI lẫn script.
 
-### Cập nhật `yt-dlp`
+### Cập nhật
 
 ```sh
 pakuru --update
 ```
 
-Lệnh này cập nhật bản `yt-dlp` độc lập nằm trong `~/.pakuru/bin`. Nếu máy bạn đã cài `yt-dlp` trên `PATH` qua trình quản lý gói hệ thống, `pakuru` dùng nguyên bản đó và không tự ghi đè. Khi dùng bản tự quản lý, app cũng tự kiểm tra cập nhật nền tối đa 7 ngày một lần.
+Lệnh này kiểm tra bản phát hành `pakuru` mới hơn trên GitHub Releases (đối chiếu `checksums.sha256` trước khi thay thế file thực thi) đồng thời cập nhật bản `yt-dlp` độc lập nằm trong `~/.pakuru/bin`. Nếu máy bạn đã cài `yt-dlp` trên `PATH` qua trình quản lý gói hệ thống, `pakuru` dùng nguyên bản đó và không tự ghi đè. Ở chế độ tương tác, app cũng kiểm tra nền tối đa mỗi ngày một lần để hiện thông báo `↑ vX.Y.Z` trên TUI khi có bản `pakuru` mới, và kiểm tra `yt-dlp` tự quản lý tối đa 7 ngày một lần.
 
 ## Cơ chế hoạt động
 

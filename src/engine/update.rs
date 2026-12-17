@@ -235,7 +235,9 @@ pub fn extract_binary_from_tar_gz(archive_bytes: &[u8], bin_name: &str) -> Resul
                 .take((MAX_RELEASE_ARCHIVE_BYTES + 1) as u64)
                 .read_to_end(&mut buf)?;
             if buf.is_empty() || buf.len() > MAX_RELEASE_ARCHIVE_BYTES {
-                return Err(anyhow!("Invalid {bin_name} payload inside release archive."));
+                return Err(anyhow!(
+                    "Invalid {bin_name} payload inside release archive."
+                ));
             }
             return Ok(buf);
         }
@@ -261,7 +263,9 @@ pub fn extract_binary_from_zip(archive_bytes: &[u8], bin_name: &str) -> Result<V
                 .take((MAX_RELEASE_ARCHIVE_BYTES + 1) as u64)
                 .read_to_end(&mut buf)?;
             if buf.is_empty() || buf.len() > MAX_RELEASE_ARCHIVE_BYTES {
-                return Err(anyhow!("Invalid {bin_name} payload inside release archive."));
+                return Err(anyhow!(
+                    "Invalid {bin_name} payload inside release archive."
+                ));
             }
             return Ok(buf);
         }
@@ -294,7 +298,11 @@ pub fn replace_executable_bytes(exe_path: &Path, new_bytes: &[u8]) -> Result<()>
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| anyhow!("Could not determine install directory for pakuru."))?;
 
-    let tmp_name = format!(".pakuru-update-{}-{}.tmp", std::process::id(), fastrand::u32(..));
+    let tmp_name = format!(
+        ".pakuru-update-{}-{}.tmp",
+        std::process::id(),
+        fastrand::u32(..)
+    );
     let tmp_path = parent.join(tmp_name);
 
     let write_res: Result<()> = (|| {
@@ -516,7 +524,9 @@ pub async fn check_pakuru_update_if_due() -> Option<String> {
     }
 
     let cancel = CancellationToken::new();
-    let tag = fetch_latest_pakuru_tag(&pakuru_repo(), &cancel).await.ok()?;
+    let tag = fetch_latest_pakuru_tag(&pakuru_repo(), &cancel)
+        .await
+        .ok()?;
     let latest = normalize_version_tag(&tag);
     save_pakuru_update_state(now, Some(latest.clone()));
     is_newer_version(CURRENT_PAKURU_VERSION, &latest).then_some(latest)
@@ -715,10 +725,15 @@ mod tests {
             header.set_size(payload.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();
-            builder.append_data(&mut header, "pakuru", &payload[..]).unwrap();
+            builder
+                .append_data(&mut header, "pakuru", &payload[..])
+                .unwrap();
             builder.into_inner().unwrap().finish().unwrap();
         }
-        assert_eq!(extract_binary_from_tar_gz(&tar_gz, "pakuru").unwrap(), payload);
+        assert_eq!(
+            extract_binary_from_tar_gz(&tar_gz, "pakuru").unwrap(),
+            payload
+        );
 
         // 2. zip extraction
         let win_payload = b"MZ-fake-pe-bytes";
@@ -730,7 +745,10 @@ mod tests {
             writer.write_all(win_payload).unwrap();
             writer.finish().unwrap();
         }
-        assert_eq!(extract_binary_from_zip(&zip_bytes, "pakuru.exe").unwrap(), win_payload);
+        assert_eq!(
+            extract_binary_from_zip(&zip_bytes, "pakuru.exe").unwrap(),
+            win_payload
+        );
 
         // 3. atomic file replacement
         let dir = std::env::temp_dir().join(format!(

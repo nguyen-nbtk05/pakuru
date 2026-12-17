@@ -460,7 +460,9 @@ impl AppState {
                         )
                     } else if let Some(ref ver) = self.available_update {
                         (
-                            Some(format!("↑ {ver} available — run `pakuru --update` to upgrade")),
+                            Some(format!(
+                                "↑ {ver} available — run `pakuru --update` to upgrade"
+                            )),
                             theme.accent_style(),
                         )
                     } else {

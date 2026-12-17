@@ -408,7 +408,10 @@ mod tests {
         assert_eq!(layout.bottom_bar, Rect::new(2, 18, 76, 1));
         assert_eq!(hit_map.hit_test(5, 0), Some(ClickAction::GoHome));
         let badge_col = top_row.chars().take_while(|&c| c != '↑').count() as u16;
-        assert_eq!(hit_map.hit_test(badge_col, 0), Some(ClickAction::UpdateNotice));
+        assert_eq!(
+            hit_map.hit_test(badge_col, 0),
+            Some(ClickAction::UpdateNotice)
+        );
     }
 
     #[test]

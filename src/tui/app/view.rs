@@ -19,7 +19,7 @@ use crate::tui::hit_map::{ClickAction, HitMap};
 use crate::tui::widgets::chrome::{
     BreadcrumbStep, ChromeOpts, render_backdrop, render_outer_chrome, render_phase_breadcrumb,
 };
-use crate::tui::widgets::folder_picker::FolderInputMode;
+use crate::tui::widgets::folder_picker::{FolderInputMode, FolderPickerRenderOpts};
 use crate::tui::widgets::framed_input::{
     InputFrameOpts, frame_button_width, render_framed_input, render_static_input_text,
 };
@@ -155,9 +155,7 @@ impl AppState {
 
         // Subtle peripheral pixel-dither corners & dot-grid strictly outside main content.
         let safe_w = match &self.phase {
-            Phase::Downloading { .. } => {
-                (downloading_bar_width(columns, columns) + 2).min(columns)
-            }
+            Phase::Downloading { .. } => (downloading_bar_width(columns, columns) + 2).min(columns),
             Phase::PlaylistPicking(_) | Phase::Picking { .. } => content_width.min(columns),
             _ => {
                 let button_w = frame_button_width(PAKURU_BUTTON);
@@ -279,14 +277,12 @@ impl AppState {
         let title = self.info_title();
         let extra_meta_lines = u16::from(self.picking_extra_meta_line().is_some());
         let save_h = 3;
-        let save_gap = u16::from(avail_main_h >= 4 + save_h + 1);
+        let save_gap = u16::from(avail_main_h > 4 + save_h);
         let save_block_h = save_h + save_gap;
         let max_panel_h = avail_main_h.saturating_sub(save_block_h).max(4);
 
         if cw >= 58 {
-            let panel_w = ((cw * 52) / 100)
-                .clamp(36, 62)
-                .min(cw.saturating_sub(20));
+            let panel_w = ((cw * 52) / 100).clamp(36, 62).min(cw.saturating_sub(20));
             let left_w = cw.saturating_sub(panel_w + 3).max(12);
             let title_lines = wrap_text(&title, left_w as usize).len().clamp(1, 3) as u16;
             let text_h = title_lines + 1 + extra_meta_lines;
@@ -329,8 +325,7 @@ impl AppState {
             let panel_h = (self.choices.len() as u16 + 2)
                 .min(max_panel_h.saturating_sub(title_lines + 2).max(4))
                 .max(4);
-            let thumb_space =
-                avail_main_h.saturating_sub(title_lines + 2 + panel_h + save_block_h);
+            let thumb_space = avail_main_h.saturating_sub(title_lines + 2 + panel_h + save_block_h);
             let thumb_box_h = if has_thumb && cw >= 22 && thumb_space >= 6 {
                 thumb_space.min(10)
             } else {
@@ -582,14 +577,17 @@ impl AppState {
                 let cw = content_width.min(area.width);
                 let cx = area.x + (area.width.saturating_sub(cw)) / 2;
                 if let Some(mut fp) = self.folder_picker.take() {
+                    let render_opts = FolderPickerRenderOpts {
+                        theme,
+                        hovered: self.hovered_action,
+                        spinner_tick: self.spinner_tick,
+                        flash_danger,
+                    };
                     fp.render(
                         Rect::new(cx, area.y, cw, area.height),
                         buf,
-                        theme,
-                        self.hovered_action,
+                        render_opts,
                         &mut self.hit_map,
-                        self.spinner_tick,
-                        flash_danger,
                     );
                     self.folder_picker = Some(fp);
                     return;

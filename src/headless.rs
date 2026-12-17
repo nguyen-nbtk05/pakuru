@@ -12,8 +12,8 @@ use crate::core::platforms::{is_hybrid_video_playlist_url, is_probably_url};
 use crate::engine::ffmpeg::ensure_ffmpeg;
 use crate::engine::ytdlp::{
     DownloadChoice, DownloadEvent, DownloadOptions, DownloadProgress, ProbeMode, ProbeOutput,
-    TempInfoJson, best_video_choice, download, ensure_ytdlp, is_cancelled, mp3_audio_choice,
-    probe, wav_audio_choice,
+    TempInfoJson, best_video_choice, download, ensure_ytdlp, is_cancelled, mp3_audio_choice, probe,
+    wav_audio_choice,
 };
 
 /// Executes scriptable non-TUI mode (`--best`, `--mp3`, or `--wav`).

@@ -391,11 +391,7 @@ impl AppState {
     }
 
     pub fn confirm_current_folder_picker(&mut self) {
-        let Some(chosen) = self
-            .folder_picker
-            .as_ref()
-            .map(|fp| fp.current_dir.clone())
-        else {
+        let Some(chosen) = self.folder_picker.as_ref().map(|fp| fp.current_dir.clone()) else {
             return;
         };
         self.apply_chosen_out_dir(chosen);
@@ -1854,10 +1850,7 @@ mod tests {
             KeyModifiers::NONE,
         )));
         let before_tab = app.folder_picker.as_ref().unwrap().text_input.value();
-        app.handle_terminal_event(Event::Key(KeyEvent::new(
-            KeyCode::Tab,
-            KeyModifiers::NONE,
-        )));
+        app.handle_terminal_event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
         assert_ne!(
             app.folder_picker.as_ref().unwrap().text_input.value(),
             before_tab
@@ -1917,10 +1910,7 @@ mod tests {
         // Esc cancels without altering out_dir.
         app.dispatch_click(ClickAction::EditOutDir);
         assert!(app.folder_picker.is_some());
-        app.handle_terminal_event(Event::Key(KeyEvent::new(
-            KeyCode::Esc,
-            KeyModifiers::NONE,
-        )));
+        app.handle_terminal_event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
         assert!(app.folder_picker.is_none());
         assert_eq!(app.out_dir, child);
 
@@ -1981,10 +1971,7 @@ mod tests {
         // Ctrl+Z stays a hidden mechanism and must not appear in footer hints.
         assert!(!home_text.contains("^z"));
 
-        app.handle_terminal_event(Event::Key(KeyEvent::new(
-            KeyCode::Tab,
-            KeyModifiers::NONE,
-        )));
+        app.handle_terminal_event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
         assert_eq!(app.url_input.value(), "https://youtu.be/dQw4w9WgXcQ");
 
         app.handle_terminal_event(Event::Key(KeyEvent::new(

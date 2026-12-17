@@ -41,6 +41,15 @@ pub enum FolderActivation {
     Selected(PathBuf),
 }
 
+/// Visual rendering parameters passed to [`FolderPickerState::render`].
+#[derive(Debug, Clone, Copy)]
+pub struct FolderPickerRenderOpts {
+    pub theme: Theme,
+    pub hovered: Option<ClickAction>,
+    pub spinner_tick: usize,
+    pub flash_danger: bool,
+}
+
 /// Stateful TUI folder browser with presets, inline prompts, and OS dialog tracking.
 #[derive(Debug, Clone)]
 pub struct FolderPickerState {
@@ -306,15 +315,18 @@ impl FolderPickerState {
         &mut self,
         area: Rect,
         buf: &mut Buffer,
-        theme: Theme,
-        hovered: Option<ClickAction>,
+        opts: FolderPickerRenderOpts,
         hit_map: &mut HitMap,
-        spinner_tick: usize,
-        flash_danger: bool,
     ) {
         if area.width < 16 || area.height < 8 {
             return;
         }
+        let FolderPickerRenderOpts {
+            theme,
+            hovered,
+            spinner_tick,
+            flash_danger,
+        } = opts;
 
         let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
 
@@ -344,10 +356,7 @@ impl FolderPickerState {
             act_rows + 1 + u16::from(self.error.is_some() || self.waiting_native)
         };
         let panel_y = area.y + preset_rows + 1;
-        let panel_h = area
-            .bottom()
-            .saturating_sub(panel_y + bottom_opts_h)
-            .max(4);
+        let panel_h = area.bottom().saturating_sub(panel_y + bottom_opts_h).max(4);
         let panel_rect = Rect::new(area.x, panel_y, area.width, panel_h);
 
         let pretty_dir = shorten_path(
@@ -477,7 +486,12 @@ impl FolderPickerState {
         if opts_y >= area.bottom() {
             return;
         }
-        let opts_area = Rect::new(area.x, opts_y, area.width, area.bottom().saturating_sub(opts_y));
+        let opts_area = Rect::new(
+            area.x,
+            opts_y,
+            area.width,
+            area.bottom().saturating_sub(opts_y),
+        );
         match self.input_mode {
             FolderInputMode::NewFolder | FolderInputMode::EditPath => {
                 let (prompt, placeholder, hint) = match self.input_mode {
@@ -694,7 +708,17 @@ mod tests {
             terminal
                 .draw(|f| {
                     hit_map.clear();
-                    picker.render(f.area(), f.buffer_mut(), theme, None, &mut hit_map, 1, false);
+                    picker.render(
+                        f.area(),
+                        f.buffer_mut(),
+                        FolderPickerRenderOpts {
+                            theme,
+                            hovered: None,
+                            spinner_tick: 1,
+                            flash_danger: false,
+                        },
+                        &mut hit_map,
+                    );
                 })
                 .unwrap();
         }

@@ -282,9 +282,10 @@ mod tests {
         let mut ready = ReadyThumbnail {
             protocol: picker.new_resize_protocol(decoded),
         };
-        let scaled = ready
-            .protocol
-            .size_for(Resize::Scale(Some(FilterType::Triangle)), Rect::new(0, 0, 24, 8).into());
+        let scaled = ready.protocol.size_for(
+            Resize::Scale(Some(FilterType::Triangle)),
+            Rect::new(0, 0, 24, 8).into(),
+        );
         assert!(scaled.width >= 12);
         assert!(scaled.height >= 4);
 

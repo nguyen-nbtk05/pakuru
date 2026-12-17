@@ -349,7 +349,10 @@ mod tests {
         let file_probe = dir.join("regular.txt");
         std::fs::write(&file_probe, b"hi").unwrap();
 
-        assert_eq!(validate_directory_path(&dir.to_string_lossy()).unwrap(), dir);
+        assert_eq!(
+            validate_directory_path(&dir.to_string_lossy()).unwrap(),
+            dir
+        );
         assert!(validate_directory_path(&file_probe.to_string_lossy()).is_err());
         assert!(validate_directory_path(&file_probe.join("nested").to_string_lossy()).is_err());
 

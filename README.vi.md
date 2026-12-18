@@ -10,13 +10,19 @@
 
 ## Cài đặt
 
-Trên macOS và Linux, script `install.sh` sẽ tải sẵn bản phát hành mới nhất về máy:
+Trên macOS và Linux, script `install.sh` sẽ cài sẵn bản phát hành mới nhất về máy:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nguyen-nbtk05/pakuru/main/install.sh | sh
 ```
 
-Bản biên dịch sẵn cho Linux, macOS và Windows đều có tại [GitHub Releases](https://github.com/nguyen-nbtk05/pakuru/releases). Nếu muốn tự biên dịch từ mã nguồn, bạn cần Rust từ 1.85 trở lên:
+Trên Windows, chạy `install.ps1` trong PowerShell để cài file thực thi và tự thêm vào `PATH` người dùng:
+
+```powershell
+irm https://raw.githubusercontent.com/nguyen-nbtk05/pakuru/main/install.ps1 | iex
+```
+
+Các gói tải sẵn cho Linux, macOS và Windows đều có tại [GitHub Releases](https://github.com/nguyen-nbtk05/pakuru/releases). Nếu muốn tự biên dịch từ mã nguồn, bạn cần Rust từ 1.85 trở lên:
 
 ```sh
 cargo install --git https://github.com/nguyen-nbtk05/pakuru

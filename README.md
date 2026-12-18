@@ -10,13 +10,19 @@ English | [Tiếng Việt](README.vi.md)
 
 ## Install
 
-On macOS and Linux, `install.sh` downloads the latest release binary:
+On macOS and Linux, `install.sh` installs the latest release binary:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nguyen-nbtk05/pakuru/main/install.sh | sh
 ```
 
-Prebuilt binaries for Linux, macOS, and Windows are on [GitHub Releases](https://github.com/nguyen-nbtk05/pakuru/releases). You can also build from source with Rust 1.85 or newer:
+On Windows, run `install.ps1` in PowerShell to install the binary and add it to your user `PATH`:
+
+```powershell
+irm https://raw.githubusercontent.com/nguyen-nbtk05/pakuru/main/install.ps1 | iex
+```
+
+Prebuilt archives for Linux, macOS, and Windows are on [GitHub Releases](https://github.com/nguyen-nbtk05/pakuru/releases). You can also build from source with Rust 1.85 or newer:
 
 ```sh
 cargo install --git https://github.com/nguyen-nbtk05/pakuru

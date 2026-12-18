@@ -1,5 +1,13 @@
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
+
+const BG_DETECT_UNKNOWN: u8 = 0;
+const BG_DETECT_DARK: u8 = 1;
+const BG_DETECT_LIGHT: u8 = 2;
+
+static DETECTED_TERMINAL_LIGHT: AtomicU8 = AtomicU8::new(BG_DETECT_UNKNOWN);
 
 /// Supported terminal color themes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, Serialize, Deserialize)]
@@ -231,10 +239,30 @@ impl Theme {
     }
 }
 
+/// Records the terminal background brightness measured via OSC 11 at startup.
+pub fn set_detected_terminal_light(is_light: bool) {
+    let val = if is_light {
+        BG_DETECT_LIGHT
+    } else {
+        BG_DETECT_DARK
+    };
+    DETECTED_TERMINAL_LIGHT.store(val, Ordering::Relaxed);
+}
+
+/// Returns true when an RGB terminal background looks light (`luminance >= 140/255`).
+pub const fn rgb_is_light(r: u8, g: u8, b: u8) -> bool {
+    let lum = 2126 * (r as u32) + 7152 * (g as u32) + 722 * (b as u32);
+    lum >= 1_400_000
+}
+
 pub fn terminal_prefers_light() -> bool {
-    std::env::var("COLORFGBG")
-        .ok()
-        .is_some_and(|val| parse_colorfgbg_is_light(&val))
+    match DETECTED_TERMINAL_LIGHT.load(Ordering::Relaxed) {
+        BG_DETECT_LIGHT => true,
+        BG_DETECT_DARK => false,
+        _ => std::env::var("COLORFGBG")
+            .ok()
+            .is_some_and(|val| parse_colorfgbg_is_light(&val)),
+    }
 }
 
 pub fn parse_colorfgbg_is_light(val: &str) -> bool {
@@ -297,5 +325,15 @@ mod tests {
         assert!(!parse_colorfgbg_is_light("15;0"));
         assert!(!parse_colorfgbg_is_light("7;8"));
         assert!(!parse_colorfgbg_is_light(""));
+    }
+
+    #[test]
+    fn classifies_rgb_terminal_backgrounds_by_luminance() {
+        assert!(rgb_is_light(255, 255, 255));
+        assert!(rgb_is_light(250, 250, 250));
+        assert!(rgb_is_light(253, 246, 227));
+        assert!(!rgb_is_light(12, 12, 12));
+        assert!(!rgb_is_light(1, 36, 86));
+        assert!(!rgb_is_light(36, 40, 52));
     }
 }

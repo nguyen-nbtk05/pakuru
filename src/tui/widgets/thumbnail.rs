@@ -10,13 +10,13 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::widgets::StatefulWidget;
 use ratatui_image::picker::cap_parser::QueryStdioOptions;
-use ratatui_image::picker::{Picker, ProtocolType};
+use ratatui_image::picker::{Capability, Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{Resize, StatefulImage};
 use tokio_util::sync::CancellationToken;
 use unicode_width::UnicodeWidthStr;
 
-use crate::core::theme::Theme;
+use crate::core::theme::{Theme, rgb_is_light, set_detected_terminal_light};
 use crate::tui::widgets::panel::write_str;
 use crate::tui::widgets::progress_bar::spinner_char;
 
@@ -56,9 +56,16 @@ pub enum ThumbnailState {
 pub fn detect_graphics_picker() -> Option<Picker> {
     let options = QueryStdioOptions {
         timeout_ms: QUERY_TIMEOUT_MS,
+        terminal_background_color_osc: true,
         ..Default::default()
     };
     let picker = Picker::from_query_stdio_with_options(options).ok()?;
+    for cap in picker.capabilities() {
+        if let Capability::Background(r, g, b) = *cap {
+            set_detected_terminal_light(rgb_is_light(r, g, b));
+            break;
+        }
+    }
     has_native_graphics(&picker).then_some(picker)
 }
 

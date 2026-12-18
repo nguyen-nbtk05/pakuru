@@ -6,23 +6,35 @@
 
 [English](README.md) | Tiếng Việt
 
-`pakuru` là công cụ tải video và tách âm thanh trên terminal, chạy trên lõi `yt-dlp`. Đưa vào một đường link từ YouTube, X, Instagram, Threads, TikTok hoặc trang khác được `yt-dlp` hỗ trợ, bạn có thể xem trước thumbnail, chọn chất lượng MP4 hoặc xuất file MP3 và WAV rồi theo dõi tốc độ tải ngay trong cửa sổ terminal.
+`pakuru` là công cụ tải video và tách âm thanh trên terminal, chạy trên lõi `yt-dlp`. Đưa vào đường link từ YouTube, X, Instagram, Threads, TikTok hoặc trang khác được `yt-dlp` hỗ trợ để xem trước video, chọn định dạng (`MP4`, `MKV`, `MP3`, `M4A`, `FLAC` hoặc `WAV`) và theo dõi tốc độ tải ngay trong terminal.
 
 ## Cài đặt
 
-Trên macOS và Linux, script `install.sh` sẽ cài sẵn bản phát hành mới nhất về máy:
+Trên macOS và Linux, chạy `install.sh` để tải bản phát hành mới nhất:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nguyen-nbtk05/pakuru/main/install.sh | sh
 ```
 
-Trên Windows, chạy `install.ps1` trong PowerShell để cài file thực thi và tự thêm vào `PATH` người dùng:
+Hoặc cài qua Homebrew:
+
+```sh
+brew tap nguyen-nbtk05/pakuru https://github.com/nguyen-nbtk05/pakuru
+brew install pakuru
+```
+
+Trên Windows, chạy `install.ps1` trong PowerShell để cài file thực thi và tự thêm vào `PATH` người dùng, hoặc cài bằng Scoop:
 
 ```powershell
 irm https://raw.githubusercontent.com/nguyen-nbtk05/pakuru/main/install.ps1 | iex
 ```
 
-Các gói tải sẵn cho Linux, macOS và Windows đều có tại [GitHub Releases](https://github.com/nguyen-nbtk05/pakuru/releases). Nếu muốn tự biên dịch từ mã nguồn, bạn cần Rust từ 1.85 trở lên:
+```powershell
+scoop bucket add pakuru https://github.com/nguyen-nbtk05/pakuru
+scoop install pakuru
+```
+
+Các gói nén sẵn cùng file manifest cũng được đính kèm tại mỗi bản phát hành trên [GitHub Releases](https://github.com/nguyen-nbtk05/pakuru/releases). Để tự biên dịch từ mã nguồn, cần Rust 1.85 trở lên:
 
 ```sh
 cargo install --git https://github.com/nguyen-nbtk05/pakuru
@@ -32,64 +44,71 @@ cargo install --git https://github.com/nguyen-nbtk05/pakuru
 
 ### Giao diện tương tác
 
-Chạy `pakuru` kèm URL để vào thẳng màn hình chọn định dạng, hoặc chạy không tham số để mở màn hình chính:
+Chạy `pakuru` kèm một hoặc nhiều URL để vào thẳng phần chọn định dạng, truyền `-B urls.txt` để nạp danh sách link từ file, hoặc chạy không tham số để mở màn hình chính:
 
 ```sh
 pakuru https://youtu.be/dQw4w9WgXcQ
-pakuru
-pakuru -o ~/Videos
+pakuru https://youtu.be/first https://youtu.be/second
+pakuru -B urls.txt -o ~/Videos
 pakuru --theme light
 ```
 
-Ở màn hình chính, nhấn `Tab` để lấy link đang có trong clipboard, hoặc dán thẳng một URL đầy đủ vào ô trống để app nạp thông tin video ngay. Phím `↑` và `↓` dùng để duyệt lại tối đa 50 link bạn đã tải gần đây.
+Tại màn hình chính:
 
-Màn hình chọn định dạng hiển thị thông tin video cùng khung xem trước `Preview` nếu terminal hỗ trợ đồ họa Sixel, Kitty hoặc iTerm2, còn không thì hiện thẻ thông tin chữ thay cho ảnh. Bạn dùng `↑`/`↓`, `j`/`k` hoặc phím số `1` đến `9` để chọn độ phân giải MP4, `MP3` hoặc `WAV`, rồi nhấn `Enter` để tải. Trước khi bắt đầu, bạn có thể chỉnh thêm phụ đề, đoạn cắt và thư mục lưu:
+- Nhấn `Tab` để lấy link đang có trong clipboard, hoặc dán thẳng URL đầy đủ vào ô trống để app nạp thông tin ngay.
+- Nhấn `Alt+Enter` (hoặc dán cùng lúc nhiều dòng URL) để gom link vào hàng đợi và chọn chung một định dạng cho cả đợt tải. Phím `Backspace` trên ô trống sẽ lấy lại link vừa thêm gần nhất.
+- Nhấn `Ctrl+H` (hoặc bấm `History`) để mở khung tìm kiếm lịch sử theo tiêu đề, nền tảng hoặc URL, còn phím `↑`/`↓` ngay trên ô nhập vẫn duyệt nhanh lịch sử như trước.
 
-- Nhấn `s` để đổi chế độ nhúng phụ đề (`off`, `vi,en` hoặc `all`).
-- Nhấn `t` để cắt một đoạn theo thời gian (`START-END`, ví dụ `01:20-02:45`).
-- Nhấn `d` hoặc bấm vào khung `Save to` ngay dưới danh sách định dạng để mở trình duyệt thư mục. Trong đó, nhấn `1` đến `5` để nhảy nhanh tới Downloads, Videos, Music, Desktop hoặc Home, bấm `Enter` để mở thư mục con, nhấn `s` để chốt thư mục đang xem, `n` để tạo thư mục mới, `e` để tự nhập đường dẫn, hoặc `f` để mở hộp thoại chọn thư mục của hệ điều hành. Nếu không truyền cờ `-o` từ dòng lệnh, `pakuru` sẽ ghi nhớ thư mục này cho các lần sau.
+Màn hình chọn định dạng hiện thông tin video cùng khung xem trước `Preview` trên các terminal hỗ trợ đồ họa Sixel, Kitty hoặc iTerm2, còn không sẽ hiện thẻ tóm tắt chữ. Dùng `↑`/`↓`, `j`/`k` hoặc phím số `1` đến `9` để chọn độ phân giải video hoặc định dạng âm thanh (`MP3`, `M4A`, `FLAC`, `WAV`) rồi nhấn `Enter`. Bên dưới các khung có thêm các nút chỉnh trước khi tải (container, gắn thẻ tag, gom thư mục playlist và kiểu đặt tên file được tự nhớ cho các lần sau):
 
-Với link playlist hoặc bài đăng nhiều video, app mở danh sách mục để bạn chọn trước: nhấn `Space` để đánh dấu hoặc bỏ từng mục, `a` để chọn hoặc bỏ tất cả, và `s` trên link ghép `?v=...&list=...` nếu chỉ muốn tải một video đang xem.
+- Nhấn `c` để đổi container video giữa `MP4`, `MKV` và `BEST` (hợp với luồng 2K/4K VP9 hoặc AV1).
+- Nhấn `s` để đổi chế độ phụ đề (`off`, `vi,en` hoặc `all`).
+- Nhấn `t` trên video lẻ để cắt đoạn theo thời gian (`START-END`, ví dụ `01:20-02:45`).
+- Nhấn `b` để bật cắt đoạn quảng cáo SponsorBlock (`off`, `sponsors` hoặc `all`).
+- Nhấn `m` để bật/tắt nhúng metadata và ảnh bìa (mặc định bật; định dạng RIFF `.wav` tự bỏ qua ảnh bìa để tránh lỗi).
+- Nhấn `p` khi tải playlist hoặc hàng đợi nhiều link để gom file vào thư mục con riêng.
+- Nhấn `n` để đổi mẫu đặt tên file (`title`, `uploader` hoặc `date`).
+- Nhấn `d` hoặc bấm vào khung `Save to` để mở trình duyệt thư mục (`1` đến `5` nhảy nhanh tới Downloads, Videos, Music, Desktop hoặc Home, `n` tạo thư mục mới, `e` sửa đường dẫn, `f` mở hộp thoại chọn thư mục của hệ điều hành).
 
-Trong lúc tải, thanh tiến trình và biểu đồ tốc độ mạng tự giãn theo kích thước cửa sổ terminal. Khi tải xong, nhấn `o` để mở thư mục chứa file, `p` để phát file vừa tải về, hoặc `c` để copy đường dẫn. `pakuru` cũng in lại danh sách đường dẫn file đã lưu ra terminal lúc thoát app.
+Link playlist mở danh sách tick chọn trước (`Space` bật/tắt từng mục, `a` chọn tất cả, `s` trên link ghép `?v=...&list=...` để quay lại một video đơn).
 
-Bạn có thể thao tác bằng chuột trong giao diện: cuộn danh sách, bấm chọn định dạng, bấm khung `Save to`, dùng các nút dưới thanh chân trang, hoặc bấm vào logo để quay về màn hình chính. Một vài phím tắt khác:
+Trong lúc tải, thanh tiến trình và biểu đồ tốc độ tự co giãn theo cửa sổ. Tải xong, nhấn `o` để mở thư mục chứa file, `p` để phát file vừa lưu, hoặc `c` để copy đường dẫn. Giao diện hỗ trợ thao tác chuột cho danh sách, các nút tùy chọn, khung `Save to`, thanh chân trang và logo:
 
-- `Esc`: lùi lại một bước, hoặc hủy lượt tải đang chạy và xóa các file `.part` còn dở.
-- `Ctrl+B`: đổi trình duyệt lấy cookie đăng nhập (`chrome`, `firefox`, `edge`, `brave` và `safari` trên macOS) khi gặp link riêng tư hoặc giới hạn độ tuổi. Khi một trang yêu cầu đăng nhập, màn hình lỗi cũng hiện nút `Browser login`.
-- `Ctrl+T`: đổi giữa các giao diện `auto`, `light`, `dark` và lưu lại lựa chọn.
+- `Esc`: lùi lại một bước, hoặc hủy lượt tải đang chạy và dọn file `.part`.
+- `Ctrl+B`: đổi trình duyệt lấy cookie đăng nhập (`chrome`, `firefox`, `edge`, `brave` và `safari` trên macOS).
+- `Ctrl+T`: đổi giao diện (`auto`, `light`, `dark`).
 - `Ctrl+C`: thoát `pakuru`.
 
 ### Chế độ dòng lệnh cho script
 
-Thêm `--best` để tải MP4 chất lượng cao nhất, `--mp3` để xuất file MP3 hoặc `--wav` để xuất âm thanh WAV không nén mà không mở giao diện TUI:
+Thêm `--best` để tải chất lượng video cao nhất, hoặc `--mp3`, `--m4a`, `--flac`, `--wav` để tách âm thanh không cần mở giao diện TUI:
 
 ```sh
 pakuru --best https://youtu.be/dQw4w9WgXcQ
-pakuru --mp3 -o ~/Music https://youtu.be/dQw4w9WgXcQ
-pakuru --wav -o ~/Music https://youtu.be/dQw4w9WgXcQ
-pakuru --best --cookies-from-browser chrome --subs --section 01:20-02:45 https://youtu.be/dQw4w9WgXcQ
-pakuru --best --playlist https://www.youtube.com/playlist?list=...
+pakuru --flac -o ~/Music https://youtu.be/dQw4w9WgXcQ
+pakuru --best --container mkv --sponsorblock --subs https://youtu.be/dQw4w9WgXcQ
+pakuru --m4a --playlist-dir -N uploader -B urls.txt
 FILE=$(pakuru --best https://youtu.be/dQw4w9WgXcQ)
 ```
 
-Ở chế độ này, tiến trình tải được ghi ra `stderr`, còn đường dẫn từng file hoàn tất được in ra `stdout` mỗi file một dòng để tiện nối lệnh trong shell. Với link ghép `?v=...&list=...`, mặc định app chỉ tải video đơn để script không vô tình kéo cả playlist; truyền thêm `--playlist` nếu muốn tải hết danh sách, hoặc `--no-playlist` để ép tải một video với mọi link. Các cờ `--cookies-from-browser <trình duyệt>`, `--subs` (hoặc `--subs=LANGS`), `--section <START-END>` và `-o <THƯ_MỤC>` hoạt động trên cả giao diện TUI lẫn dòng lệnh.
+Chế độ này ghi tiến trình ra `stderr` và in đường dẫn từng file hoàn tất ra `stdout` mỗi file một dòng. Link ghép `?v=...&list=...` mặc định chỉ tải video đang xem trừ khi thêm `--playlist`, còn `--no-playlist` ép tải một video với mọi link. Các cờ `--container <mp4|mkv|best>`, `--sponsorblock[=CATS]`, `--no-tags`, `--playlist-dir`, `-N`/`--output-template <title|uploader|date|PATTERN>`, `-B`/`--batch-file <FILE>`, `--cookies-from-browser <TRÌNH_DUYỆT>`, `--subs[=LANGS]`, `--section <START-END>` và `-o <THƯ_MỤC>` dùng chung được cho cả TUI lẫn dòng lệnh.
 
-### Cập nhật
+### Cập nhật và kiểm tra môi trường
 
 ```sh
 pakuru --update
+pakuru --doctor
 ```
 
-Lệnh này kiểm tra bản phát hành `pakuru` mới hơn trên GitHub Releases, đối chiếu `checksums.sha256` trước khi thay thế file thực thi, đồng thời cập nhật bản `yt-dlp` độc lập nằm trong `~/.pakuru/bin`. Nếu máy bạn đã có `yt-dlp` trên `PATH` cài qua trình quản lý gói hệ thống, `pakuru` dùng nguyên bản đó và không can thiệp vào việc cập nhật của nó.
+`--update` kiểm tra bản `pakuru` mới hơn trên GitHub Releases, xác thực `checksums.sha256` trước khi thay thế file chạy, đồng thời cập nhật `yt-dlp` độc lập trong `~/.pakuru/bin` nếu máy chưa cài qua trình quản lý gói hệ thống. Trong TUI, `pakuru` kiểm tra ngầm mỗi ngày một lần và hiện `↑ vX.Y.Z` trên khung viền khi có bản mới, còn `yt-dlp` tự quản lý được kiểm tra mỗi 7 ngày một lần.
 
-Khi chạy giao diện tương tác, `pakuru` cũng kiểm tra ngầm tối đa mỗi ngày một lần và hiện thông báo `↑ vX.Y.Z` trên khung viền nếu có bản mới, còn bản `yt-dlp` do app tự quản lý được kiểm tra tối đa mỗi 7 ngày một lần.
+`--doctor` in chi tiết quyền ghi các thư mục cấu hình/lịch sử/lưu file, đường dẫn và phiên bản `yt-dlp` với `ffmpeg`, khả năng nhận diện nền terminal, cùng công cụ clipboard và hộp thoại thư mục có sẵn trên máy.
 
 ## Cơ chế hoạt động
 
-`pakuru` tìm `yt-dlp` và `ffmpeg` có sẵn trên `PATH` trước. Nếu thiếu công cụ nào, app tự tải bản độc lập về `~/.pakuru/bin` (với bản `ffmpeg` tĩnh từ `eugeneware/ffmpeg-static` bản `b6.1.1`) để việc ghép video độ phân giải cao cũng như chuyển đổi sang MP3 và WAV chạy được ngay. Lịch sử link đã tải, lựa chọn giao diện, trình duyệt lấy cookie, thư mục lưu mặc định và mốc kiểm tra cập nhật nằm tại `~/.config/pakuru/`.
+`pakuru` tìm `yt-dlp` và `ffmpeg` trên `PATH` trước. Nếu thiếu, app tự tải bản độc lập về `~/.pakuru/bin` (với bản `ffmpeg` tĩnh từ `eugeneware/ffmpeg-static` bản `b6.1.1`). Lịch sử link (`history.json`), thiết lập giao diện/tùy chọn tải (`state.json`) và mốc kiểm tra cập nhật nằm tại `~/.config/pakuru/`.
 
-Giao diện được viết bằng Rust với Ratatui và Crossterm. Giao diện mặc định `auto` giữ nguyên màu chữ và màu nền sẵn có của terminal, còn `light` và `dark` áp dụng bảng màu cố định cho toàn bộ cửa sổ.
+Giao diện viết bằng Rust với Ratatui và Crossterm. Giao diện mặc định `auto` tự đo độ sáng nền terminal (`OSC 11` / `COLORFGBG`) để chọn chữ và màu nhấn phù hợp với nền sáng hoặc tối, còn `light` và `dark` tô kín bảng màu cố định cho cả cửa sổ.
 
 ## Biên dịch từ mã nguồn
 
@@ -101,7 +120,7 @@ cargo build --release
 
 ## Lưu ý bản quyền
 
-Chỉ tải về những nội dung bạn có quyền lưu trữ, đồng thời tôn trọng điều khoản của nền tảng và công sức của người sáng tạo.
+Chỉ tải những nội dung bạn có quyền lưu trữ, đồng thời tôn trọng điều khoản của nền tảng và công sức của người sáng tạo.
 
 ## Ghi nhận và giấy phép
 

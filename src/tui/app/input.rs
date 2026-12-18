@@ -22,6 +22,14 @@ impl AppState {
     }
 
     fn handle_paste(&mut self, text: &str) {
+        if matches!(self.phase, Phase::Input { .. })
+            && let Some(ref mut hp) = self.history_picker
+        {
+            if !matches!(hp.search_input.handle_paste(text), TextInputAction::Ignored) {
+                hp.refilter();
+            }
+            return;
+        }
         if matches!(self.phase, Phase::Picking { .. }) && self.clip_editing {
             if !matches!(self.clip_input.handle_paste(text), TextInputAction::Ignored) {
                 self.clip_error = None;
@@ -41,9 +49,13 @@ impl AppState {
         if !matches!(self.phase, Phase::Input { .. }) {
             return;
         }
+        if self.paste_multi_urls(text) {
+            return;
+        }
+        let has_queue = !self.url_queue.is_empty();
         match self.url_input.handle_paste(text) {
-            TextInputAction::Submit(val) => self.submit_url(&val),
-            TextInputAction::Changed => {
+            TextInputAction::Submit(val) if !has_queue => self.submit_url(&val),
+            TextInputAction::Submit(_) | TextInputAction::Changed => {
                 if let Phase::Input { ref mut warning } = self.phase {
                     *warning = None;
                 }
@@ -54,6 +66,7 @@ impl AppState {
 
     pub(crate) fn handle_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
             self.should_quit = true;
             return;
@@ -64,6 +77,79 @@ impl AppState {
         }
         if ctrl && matches!(key.code, KeyCode::Char('b') | KeyCode::Char('B')) {
             self.cycle_cookies();
+            return;
+        }
+        if ctrl
+            && matches!(key.code, KeyCode::Char('h') | KeyCode::Char('H'))
+            && matches!(self.phase, Phase::Input { .. })
+        {
+            if self.history_picker.is_some() {
+                self.close_history_picker();
+            } else {
+                self.open_history_picker();
+            }
+            return;
+        }
+
+        if matches!(self.phase, Phase::Input { .. }) && self.history_picker.is_some() {
+            match key.code {
+                KeyCode::Esc => self.close_history_picker(),
+                KeyCode::Up => {
+                    if let Some(ref mut hp) = self.history_picker {
+                        hp.move_up();
+                    }
+                }
+                KeyCode::Down => {
+                    if let Some(ref mut hp) = self.history_picker {
+                        hp.move_down();
+                    }
+                }
+                KeyCode::Char('k' | 'p') if ctrl => {
+                    if let Some(ref mut hp) = self.history_picker {
+                        hp.move_up();
+                    }
+                }
+                KeyCode::Char('j' | 'n') if ctrl => {
+                    if let Some(ref mut hp) = self.history_picker {
+                        hp.move_down();
+                    }
+                }
+                KeyCode::Delete => self.remove_selected_history_entry(),
+                KeyCode::Char('d' | 'D') if ctrl => self.remove_selected_history_entry(),
+                KeyCode::Tab => {
+                    if let Some(url) = self
+                        .history_picker
+                        .as_ref()
+                        .and_then(|hp| hp.selected_entry())
+                        .map(|e| e.url.clone())
+                    {
+                        self.close_history_picker();
+                        self.url_input.set_value_undoable(&url);
+                        if let Phase::Input { ref mut warning } = self.phase {
+                            *warning = None;
+                        }
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some(url) = self
+                        .history_picker
+                        .as_ref()
+                        .and_then(|hp| hp.selected_entry())
+                        .map(|e| e.url.clone())
+                    {
+                        self.close_history_picker();
+                        self.url_input.set_value_undoable(&url);
+                        self.submit_input_or_queue();
+                    }
+                }
+                _ => {
+                    if let Some(ref mut hp) = self.history_picker
+                        && !matches!(hp.search_input.handle_key(key), TextInputAction::Ignored)
+                    {
+                        hp.refilter();
+                    }
+                }
+            }
             return;
         }
 
@@ -179,9 +265,23 @@ impl AppState {
             return;
         }
 
+        if matches!(self.phase, Phase::Input { .. }) {
+            if key.code == KeyCode::Enter && (alt || ctrl) {
+                self.queue_current_url();
+                return;
+            }
+            if key.code == KeyCode::Backspace
+                && self.url_input.is_empty()
+                && !self.url_queue.is_empty()
+            {
+                self.pop_last_queued_url();
+                return;
+            }
+        }
+
         match &mut self.phase {
             Phase::Input { warning } => match self.url_input.handle_key(key) {
-                TextInputAction::Submit(val) => self.submit_url(&val),
+                TextInputAction::Submit(_) => self.submit_input_or_queue(),
                 TextInputAction::Tab => {
                     if self.url_input.is_empty()
                         && let Some(clipped) = self.clipboard_url.clone()
@@ -226,8 +326,17 @@ impl AppState {
                             self.reset_to_input();
                         }
                     }
+                    KeyCode::Char('c') | KeyCode::Char('C') => self.cycle_container(),
                     KeyCode::Char('s') | KeyCode::Char('S') => self.cycle_subtitles(),
                     KeyCode::Char('t') | KeyCode::Char('T') => self.open_clip_editor(),
+                    KeyCode::Char('b') | KeyCode::Char('B') => self.cycle_sponsorblock(),
+                    KeyCode::Char('m') | KeyCode::Char('M') => self.toggle_embed_tags(),
+                    KeyCode::Char('p') | KeyCode::Char('P')
+                        if !self.pending_entries.is_empty() || !self.pending_queue.is_empty() =>
+                    {
+                        self.toggle_playlist_subfolder();
+                    }
+                    KeyCode::Char('n') | KeyCode::Char('N') => self.cycle_filename_template(),
                     KeyCode::Char('d') | KeyCode::Char('D') => self.open_folder_picker(),
                     KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') if len > 0 => {
                         *highlight = (*highlight + len - 1) % len;
@@ -286,6 +395,12 @@ impl AppState {
                     {
                         fp.cursor = idx;
                     }
+                    if let Some(ClickAction::HistorySelectRow(idx)) = next
+                        && let Some(ref mut hp) = self.history_picker
+                        && hp.entry_at_filtered_row(idx).is_some()
+                    {
+                        hp.cursor = idx;
+                    }
                     if let Some(ClickAction::TogglePlaylistItem(idx)) = next
                         && let Phase::PlaylistPicking(ref mut picker) = self.phase
                         && idx < picker.playlist.entries.len()
@@ -297,6 +412,11 @@ impl AppState {
                 }
             }
             MouseEventKind::ScrollUp => match &mut self.phase {
+                Phase::Input { .. } => {
+                    if let Some(ref mut hp) = self.history_picker {
+                        hp.move_up();
+                    }
+                }
                 Phase::PlaylistPicking(picker) => picker.move_up(),
                 Phase::Picking { highlight } if !self.clip_editing => {
                     if let Some(ref mut fp) = self.folder_picker {
@@ -310,6 +430,11 @@ impl AppState {
                 _ => {}
             },
             MouseEventKind::ScrollDown => match &mut self.phase {
+                Phase::Input { .. } => {
+                    if let Some(ref mut hp) = self.history_picker {
+                        hp.move_down();
+                    }
+                }
                 Phase::PlaylistPicking(picker) => picker.move_down(),
                 Phase::Picking { highlight } if !self.clip_editing => {
                     if let Some(ref mut fp) = self.folder_picker {
@@ -340,8 +465,41 @@ impl AppState {
                 _ => self.reset_to_input(),
             },
             ClickAction::SubmitUrl => {
-                let val = self.url_input.value();
-                self.submit_url(&val);
+                if matches!(self.phase, Phase::Input { .. }) {
+                    self.submit_input_or_queue();
+                }
+            }
+            ClickAction::QueueUrl => {
+                if matches!(self.phase, Phase::Input { .. }) {
+                    self.queue_current_url();
+                }
+            }
+            ClickAction::ClearQueue => {
+                if matches!(self.phase, Phase::Input { .. }) {
+                    self.clear_url_queue();
+                }
+            }
+            ClickAction::OpenHistory => {
+                if matches!(self.phase, Phase::Input { .. }) {
+                    if self.history_picker.is_some() {
+                        self.close_history_picker();
+                    } else {
+                        self.open_history_picker();
+                    }
+                }
+            }
+            ClickAction::HistorySelectRow(idx) => {
+                if matches!(self.phase, Phase::Input { .. })
+                    && let Some(url) = self
+                        .history_picker
+                        .as_ref()
+                        .and_then(|hp| hp.entry_at_filtered_row(idx))
+                        .map(|e| e.url.clone())
+                {
+                    self.close_history_picker();
+                    self.url_input.set_value_undoable(&url);
+                    self.submit_input_or_queue();
+                }
             }
             ClickAction::SelectChoice(idx) => {
                 if matches!(self.phase, Phase::Picking { .. })
@@ -370,9 +528,36 @@ impl AppState {
                 }
             }
             ClickAction::CycleCookies => self.cycle_cookies(),
+            ClickAction::CycleContainer => {
+                if matches!(self.phase, Phase::Picking { .. }) {
+                    self.cycle_container();
+                }
+            }
             ClickAction::CycleSubtitles => {
                 if matches!(self.phase, Phase::Picking { .. }) {
                     self.cycle_subtitles();
+                }
+            }
+            ClickAction::CycleSponsorBlock => {
+                if matches!(self.phase, Phase::Picking { .. }) {
+                    self.cycle_sponsorblock();
+                }
+            }
+            ClickAction::ToggleEmbedTags => {
+                if matches!(self.phase, Phase::Picking { .. }) {
+                    self.toggle_embed_tags();
+                }
+            }
+            ClickAction::TogglePlaylistSubfolder => {
+                if matches!(self.phase, Phase::Picking { .. })
+                    && (!self.pending_entries.is_empty() || !self.pending_queue.is_empty())
+                {
+                    self.toggle_playlist_subfolder();
+                }
+            }
+            ClickAction::CycleFilenameTemplate => {
+                if matches!(self.phase, Phase::Picking { .. }) {
+                    self.cycle_filename_template();
                 }
             }
             ClickAction::EditClipSection => {
@@ -433,8 +618,16 @@ impl AppState {
             ClickAction::CopyPath => self.copy_done_paths(),
             ClickAction::Confirm => match self.phase {
                 Phase::Input { .. } => {
-                    let val = self.url_input.value();
-                    self.submit_url(&val);
+                    if let Some(url) = self
+                        .history_picker
+                        .as_ref()
+                        .and_then(|hp| hp.selected_entry())
+                        .map(|e| e.url.clone())
+                    {
+                        self.close_history_picker();
+                        self.url_input.set_value_undoable(&url);
+                    }
+                    self.submit_input_or_queue();
                 }
                 Phase::PlaylistPicking(_) => self.confirm_playlist_selection(),
                 Phase::Picking { highlight } => {
@@ -484,7 +677,11 @@ impl AppState {
                 Phase::PlaylistPicking(_) | Phase::Done { .. } | Phase::Error { .. } => {
                     self.reset_to_input()
                 }
-                Phase::Input { .. } => {}
+                Phase::Input { .. } => {
+                    if self.history_picker.is_some() {
+                        self.close_history_picker();
+                    }
+                }
             },
             ClickAction::CycleTheme => self.cycle_theme(),
             ClickAction::UpdateNotice => {

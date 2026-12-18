@@ -14,11 +14,16 @@ use tokio_util::sync::CancellationToken;
 use crate::core::clipboard::write_clipboard;
 use crate::core::folder_picker::{NativeFolderOutcome, pick_folder_native};
 use crate::core::history::{
-    add_to_history, load_history, save_cookies_preference, save_out_dir_preference,
-    save_theme_preference,
+    HistoryEntry, add_history_entry, load_history_entries, remove_history_entry,
+    save_container_preference, save_cookies_preference, save_embed_tags_preference,
+    save_filename_template_preference, save_out_dir_preference,
+    save_playlist_subfolder_preference, save_theme_preference,
 };
 use crate::core::opener::{open_file, open_folder_or_reveal};
-use crate::core::options::{CookieBrowser, SubtitleMode, TimeRange, parse_time_range};
+use crate::core::options::{
+    ContainerMode, CookieBrowser, FilenameTemplate, SponsorBlockMode, SubtitleMode, TimeRange,
+    parse_time_range,
+};
 use crate::core::platforms::{
     Platform, detect_platform, is_hybrid_video_playlist_url, is_probably_url, strip_playlist_query,
 };
@@ -31,6 +36,7 @@ use crate::engine::ytdlp::{
 };
 use crate::tui::hit_map::{ClickAction, HitMap};
 use crate::tui::widgets::folder_picker::{FolderActivation, FolderInputMode, FolderPickerState};
+use crate::tui::widgets::history_picker::HistoryPickerState;
 use crate::tui::widgets::logo::LogoAnimator;
 use crate::tui::widgets::playlist_picker::PlaylistPickerState;
 use crate::tui::widgets::text_input::TextInputState;
@@ -48,12 +54,17 @@ const TOAST_MS: u64 = 2000;
 /// Launch configuration passed from `main` (or tests) into `AppState`.
 #[derive(Debug, Clone)]
 pub struct TuiLaunchConfig {
-    pub initial_url: Option<String>,
+    pub initial_urls: Vec<String>,
     pub clipboard_url: Option<String>,
     pub initial_theme_mode: ThemeMode,
     pub initial_cookies: Option<CookieBrowser>,
     pub initial_subs: SubtitleMode,
     pub initial_section: Option<TimeRange>,
+    pub initial_container: ContainerMode,
+    pub initial_embed_tags: bool,
+    pub initial_playlist_subfolder: bool,
+    pub initial_filename_template: FilenameTemplate,
+    pub initial_sponsorblock: SponsorBlockMode,
     pub out_dir: PathBuf,
     pub out_dir_overridden: bool,
     pub force_no_playlist: bool,
@@ -152,13 +163,21 @@ pub struct AppState {
     pub theme_mode: ThemeMode,
     pub cookies_browser: Option<CookieBrowser>,
     pub subtitles: SubtitleMode,
+    pub container: ContainerMode,
+    pub sponsorblock: SponsorBlockMode,
+    pub embed_tags: bool,
+    pub playlist_subfolder: bool,
+    pub filename_template: FilenameTemplate,
     pub clip_section: Option<TimeRange>,
     pub clip_editing: bool,
     pub clip_input: TextInputState,
     pub clip_error: Option<String>,
     pub url: String,
     pub url_input: TextInputState,
+    pub url_queue: Vec<String>,
     pub clipboard_url: Option<String>,
+    pub history_entries: Vec<HistoryEntry>,
+    pub history_picker: Option<HistoryPickerState>,
     pub out_dir: PathBuf,
     pub out_dir_overridden: bool,
     pub folder_picker: Option<FolderPickerState>,
@@ -171,6 +190,7 @@ pub struct AppState {
     pub ytdlp: Option<YtDlpSource>,
     pub playlist_backup: Option<PlaylistPickerState>,
     pub pending_entries: Vec<PlaylistEntry>,
+    pub pending_queue: Vec<String>,
     pub choices: Vec<DownloadChoice>,
     pub image_picker: Option<Picker>,
     pub thumbnail: ThumbnailState,
@@ -207,32 +227,41 @@ impl AppState {
         tx: mpsc::UnboundedSender<AppEvent>,
         image_picker: Option<Picker>,
     ) -> Self {
-        let history = load_history();
-        let has_initial = config
-            .initial_url
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        let initial_trimmed = config
-            .initial_url
+        let history_entries = if config.persist_prefs {
+            load_history_entries()
+        } else {
+            Vec::new()
+        };
+        let history: Vec<String> = history_entries.iter().map(|e| e.url.clone()).collect();
+        let clean_initial: Vec<String> = config
+            .initial_urls
+            .into_iter()
             .map(|s| s.trim().to_string())
-            .unwrap_or_default();
+            .filter(|s| !s.is_empty())
+            .collect();
+        let single_initial = (clean_initial.len() == 1).then(|| clean_initial[0].clone());
+        let batch_initial = (clean_initial.len() > 1).then_some(clean_initial);
         let now = Instant::now();
 
         let mut app = Self {
             theme_mode: config.initial_theme_mode,
             cookies_browser: config.initial_cookies,
             subtitles: config.initial_subs,
+            container: config.initial_container,
+            sponsorblock: config.initial_sponsorblock,
+            embed_tags: config.initial_embed_tags,
+            playlist_subfolder: config.initial_playlist_subfolder,
+            filename_template: config.initial_filename_template,
             clip_section: config.initial_section,
             clip_editing: false,
             clip_input: TextInputState::new(Vec::new()),
             clip_error: None,
-            url: if has_initial {
-                initial_trimmed.clone()
-            } else {
-                String::new()
-            },
+            url: single_initial.clone().unwrap_or_default(),
             url_input: TextInputState::new(history),
+            url_queue: Vec::new(),
             clipboard_url: config.clipboard_url,
+            history_entries,
+            history_picker: None,
             out_dir: config.out_dir,
             out_dir_overridden: config.out_dir_overridden,
             folder_picker: None,
@@ -245,12 +274,13 @@ impl AppState {
             ytdlp: None,
             playlist_backup: None,
             pending_entries: Vec::new(),
+            pending_queue: Vec::new(),
             choices: Vec::new(),
             image_picker,
             thumbnail: ThumbnailState::None,
             speed_samples: VecDeque::with_capacity(SPEED_HISTORY_CAP),
             peak_speed: 0.0,
-            phase: if has_initial {
+            phase: if single_initial.is_some() {
                 Phase::Probing {
                     status: "warming up…".to_string(),
                 }
@@ -284,8 +314,10 @@ impl AppState {
             tx,
         };
 
-        if has_initial {
-            app.start_probe(initial_trimmed, None);
+        if let Some(target) = single_initial {
+            app.start_probe(target, None);
+        } else if let Some(batch) = batch_initial {
+            app.enter_batch_picking(batch);
         }
         app
     }
@@ -320,8 +352,187 @@ impl AppState {
         self.subtitles = self.subtitles.cycle_next();
     }
 
+    pub fn cycle_container(&mut self) {
+        self.container = self.container.cycle_next();
+        if self.persist_prefs {
+            save_container_preference(self.container);
+        }
+    }
+
+    pub fn cycle_sponsorblock(&mut self) {
+        self.sponsorblock = self.sponsorblock.cycle_next();
+    }
+
+    pub fn toggle_embed_tags(&mut self) {
+        self.embed_tags = !self.embed_tags;
+        if self.persist_prefs {
+            save_embed_tags_preference(self.embed_tags);
+        }
+    }
+
+    pub fn toggle_playlist_subfolder(&mut self) {
+        self.playlist_subfolder = !self.playlist_subfolder;
+        if self.persist_prefs {
+            save_playlist_subfolder_preference(self.playlist_subfolder);
+        }
+    }
+
+    pub fn cycle_filename_template(&mut self) {
+        self.filename_template = self.filename_template.cycle_next();
+        if self.persist_prefs {
+            save_filename_template_preference(&self.filename_template);
+        }
+    }
+
+    pub fn open_history_picker(&mut self) {
+        if self.persist_prefs {
+            self.history_entries = load_history_entries();
+        }
+        self.history_picker = Some(HistoryPickerState::new(self.history_entries.clone()));
+    }
+
+    pub fn close_history_picker(&mut self) {
+        self.history_picker = None;
+    }
+
+    pub fn remove_selected_history_entry(&mut self) {
+        let Some(ref mut hp) = self.history_picker else {
+            return;
+        };
+        let Some(url) = hp.remove_selected() else {
+            return;
+        };
+        if self.persist_prefs {
+            self.history_entries = remove_history_entry(&url);
+        } else {
+            self.history_entries.retain(|e| e.url != url);
+        }
+        let urls: Vec<String> = self.history_entries.iter().map(|e| e.url.clone()).collect();
+        self.url_input.set_history(urls);
+    }
+
+    pub fn queue_current_url(&mut self) {
+        let raw = self.url_input.value();
+        let trimmed = raw.trim();
+        if !is_probably_url(trimmed) {
+            self.phase = Phase::Input {
+                warning: Some("Enter a valid URL before adding to queue".to_string()),
+            };
+            self.trigger_error_flash();
+            return;
+        }
+        if !self.url_queue.iter().any(|u| u == trimmed) {
+            self.url_queue.push(trimmed.to_string());
+        }
+        self.url_input.clear();
+        if let Phase::Input { ref mut warning } = self.phase {
+            *warning = None;
+        }
+        let count = self.url_queue.len();
+        self.set_toast(
+            format!("Queued {count} link(s) — ↵ when ready"),
+            false,
+        );
+    }
+
+    pub fn pop_last_queued_url(&mut self) -> bool {
+        if let Some(last) = self.url_queue.pop() {
+            self.url_input.set_value_undoable(&last);
+            if let Phase::Input { ref mut warning } = self.phase {
+                *warning = None;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear_url_queue(&mut self) {
+        self.url_queue.clear();
+        self.set_toast("Cleared queue", false);
+    }
+
+    pub fn paste_multi_urls(&mut self, text: &str) -> bool {
+        let extracted: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#') && is_probably_url(line))
+            .map(ToString::to_string)
+            .collect();
+        if extracted.len() < 2 {
+            return false;
+        }
+        let cur = self.url_input.value().trim().to_string();
+        if is_probably_url(&cur) && !self.url_queue.iter().any(|u| u == &cur) {
+            self.url_queue.push(cur);
+        }
+        for u in extracted {
+            if !self.url_queue.iter().any(|existing| existing == &u) {
+                self.url_queue.push(u);
+            }
+        }
+        self.url_input.clear();
+        if let Phase::Input { ref mut warning } = self.phase {
+            *warning = None;
+        }
+        let count = self.url_queue.len();
+        self.set_toast(format!("Queued {count} link(s) — press ↵ to pick format"), false);
+        true
+    }
+
+    pub fn submit_input_or_queue(&mut self) {
+        let val = self.url_input.value();
+        let trimmed = val.trim();
+        if self.url_queue.is_empty() {
+            self.submit_url(trimmed);
+            return;
+        }
+        if !trimmed.is_empty() {
+            if !is_probably_url(trimmed) {
+                self.phase = Phase::Input {
+                    warning: Some("That doesn’t look like a link — paste a full url".to_string()),
+                };
+                self.trigger_error_flash();
+                return;
+            }
+            if !self.url_queue.iter().any(|u| u == trimmed) {
+                self.url_queue.push(trimmed.to_string());
+            }
+            self.url_input.clear();
+        }
+        let batch = std::mem::take(&mut self.url_queue);
+        if batch.len() == 1 {
+            self.submit_url(&batch[0]);
+        } else {
+            self.enter_batch_picking(batch);
+        }
+    }
+
+    pub fn enter_batch_picking(&mut self, urls: Vec<String>) {
+        if urls.is_empty() {
+            return;
+        }
+        self.cancel_background();
+        self.cancel_thumbnail();
+        self.url = urls[0].clone();
+        self.pending_queue = urls;
+        self.pending_entries.clear();
+        self.playlist_backup = None;
+        self.video_info = None;
+        self.info_json = None;
+        self.platform = None;
+        self.choices = build_playlist_choices();
+        self.clip_editing = false;
+        self.clip_error = None;
+        self.cancel_folder_picker();
+        self.history_picker = None;
+        self.hovered_action = None;
+        self.list_entered_at = Instant::now();
+        self.phase = Phase::Picking { highlight: 0 };
+    }
+
     pub fn open_clip_editor(&mut self) {
-        if !self.pending_entries.is_empty() {
+        if !self.pending_entries.is_empty() || !self.pending_queue.is_empty() {
             return;
         }
         self.cancel_folder_picker();
@@ -727,11 +938,13 @@ impl AppState {
         self.info_json = None;
         self.playlist_backup = None;
         self.pending_entries.clear();
+        self.pending_queue.clear();
         self.choices.clear();
         self.speed_samples.clear();
         self.peak_speed = 0.0;
         self.clip_editing = false;
         self.clip_error = None;
+        self.history_picker = None;
         self.cancel_folder_picker();
         self.hovered_action = None;
         self.displayed_progress = 0.0;
@@ -774,9 +987,11 @@ impl AppState {
         self.info_json = None;
         self.playlist_backup = None;
         self.pending_entries.clear();
+        self.pending_queue.clear();
         self.choices.clear();
         self.clip_editing = false;
         self.clip_error = None;
+        self.history_picker = None;
         self.hovered_action = None;
         self.phase = Phase::Probing {
             status: "warming up…".to_string(),
@@ -873,6 +1088,7 @@ impl AppState {
                         self.video_info = Some(info);
                         self.info_json = info_json.map(Arc::new);
                         self.pending_entries.clear();
+                        self.pending_queue.clear();
                         self.playlist_backup = None;
                         self.clip_editing = false;
                         self.clip_error = None;
@@ -983,8 +1199,28 @@ impl AppState {
                 match result {
                     Ok(filepaths) => {
                         self.outcome.filepaths = filepaths.clone();
-                        let updated_history = add_to_history(&self.url);
-                        self.url_input.set_history(updated_history);
+                        if self.persist_prefs {
+                            if !self.pending_queue.is_empty() {
+                                for q_url in self.pending_queue.iter().rev() {
+                                    let plat = detect_platform(q_url).label.into_owned();
+                                    add_history_entry(q_url, None, Some(&plat));
+                                }
+                            } else {
+                                let title = self
+                                    .playlist_backup
+                                    .as_ref()
+                                    .map(|p| p.playlist.title.as_str())
+                                    .or_else(|| {
+                                        self.video_info.as_ref().map(|i| i.title.as_str())
+                                    });
+                                let plat = self.platform.as_ref().map(|p| p.label.as_ref());
+                                add_history_entry(&self.url, title, plat);
+                            }
+                            self.history_entries = load_history_entries();
+                            let urls: Vec<String> =
+                                self.history_entries.iter().map(|e| e.url.clone()).collect();
+                            self.url_input.set_history(urls);
+                        }
                         self.done_entered_at = Some(Instant::now());
                         self.phase = Phase::Done { filepaths };
                     }
@@ -1049,6 +1285,7 @@ impl AppState {
             .into_iter()
             .map(|i| picker.playlist.entries[i].clone())
             .collect();
+        self.pending_queue.clear();
         self.choices = build_playlist_choices();
         self.playlist_backup = Some(picker);
         self.clip_editing = false;
@@ -1067,9 +1304,6 @@ impl AppState {
         let Some(choice) = self.choices.get(choice_idx).cloned() else {
             return;
         };
-        let Some(ytdlp) = self.ytdlp.clone() else {
-            return;
-        };
 
         self.cancel_background();
         let run_id = self.active_run_id;
@@ -1084,13 +1318,23 @@ impl AppState {
         self.last_anim_step = Instant::now();
 
         let is_playlist_batch = !self.pending_entries.is_empty();
+        let is_queue_batch = !self.pending_queue.is_empty();
+        let is_batch = is_playlist_batch || is_queue_batch;
         let total = if is_playlist_batch {
             self.pending_entries.len()
+        } else if is_queue_batch {
+            self.pending_queue.len()
         } else {
             1
         };
         let initial_title = if is_playlist_batch {
             self.pending_entries[0].title.clone()
+        } else if is_queue_batch {
+            format!(
+                "{} · {}",
+                detect_platform(&self.pending_queue[0]).label,
+                self.pending_queue[0]
+            )
         } else {
             self.video_info
                 .as_ref()
@@ -1109,18 +1353,60 @@ impl AppState {
             status_override: None,
         };
 
+        let cached_ytdlp = self.ytdlp.clone();
         let out_dir = self.out_dir.clone();
         let url = self.url.clone();
         let info_json = self.info_json.clone();
         let entries = self.pending_entries.clone();
+        let queue_urls = self.pending_queue.clone();
         let cookies_browser = self.cookies_browser;
         let subtitles = self.subtitles.clone();
-        let section = (!is_playlist_batch)
-            .then(|| self.clip_section.clone())
-            .flatten();
+        let container = self.container;
+        let sponsorblock =
+            (self.sponsorblock != SponsorBlockMode::Off).then(|| self.sponsorblock.clone());
+        let embed_tags = self.embed_tags;
+        let filename_template = self.filename_template.clone();
+        let subfolder = if self.playlist_subfolder && is_playlist_batch {
+            self.playlist_backup
+                .as_ref()
+                .map(|p| p.playlist.title.clone())
+                .filter(|t| !t.trim().is_empty())
+        } else if self.playlist_subfolder && is_queue_batch {
+            Some("Batch".to_string())
+        } else {
+            None
+        };
+        let section = (!is_batch).then(|| self.clip_section.clone()).flatten();
         let tx = self.tx.clone();
 
         self.active_task = Some(tokio::spawn(async move {
+            let ytdlp = match cached_ytdlp {
+                Some(src) => src,
+                None => {
+                    let res = ensure_ytdlp(
+                        |msg| {
+                            let _ = tx.send(AppEvent::DownloadStatus {
+                                run_id,
+                                message: msg.to_string(),
+                            });
+                        },
+                        &cancel,
+                    )
+                    .await;
+                    match res {
+                        Ok(src) => src,
+                        Err(err) if is_cancelled(&err) => return,
+                        Err(err) => {
+                            let _ = tx.send(AppEvent::DownloadFinished {
+                                run_id,
+                                result: Err(err.to_string()),
+                            });
+                            return;
+                        }
+                    }
+                }
+            };
+
             let ffmpeg = match ensure_ffmpeg(
                 |msg| {
                     let _ = tx.send(AppEvent::DownloadStatus {
@@ -1137,10 +1423,24 @@ impl AppState {
                 Err(_) => None,
             };
 
-            if is_playlist_batch {
-                let mut saved = Vec::with_capacity(entries.len());
-                let total = entries.len();
-                for (idx, entry) in entries.iter().enumerate() {
+            if is_playlist_batch || is_queue_batch {
+                let items: Vec<(String, Option<usize>, String)> = if is_playlist_batch {
+                    entries
+                        .into_iter()
+                        .map(|e| (e.target_url, e.playlist_item, e.title))
+                        .collect()
+                } else {
+                    queue_urls
+                        .into_iter()
+                        .map(|u| {
+                            let label = format!("{} · {u}", detect_platform(&u).label);
+                            (u, None, label)
+                        })
+                        .collect()
+                };
+                let mut saved = Vec::with_capacity(items.len());
+                let total = items.len();
+                for (idx, (item_url, playlist_item, title)) in items.into_iter().enumerate() {
                     if cancel.is_cancelled() {
                         return;
                     }
@@ -1148,20 +1448,25 @@ impl AppState {
                         run_id,
                         index: idx,
                         total,
-                        title: entry.title.clone(),
+                        title,
                     });
                     let res = download(
                         DownloadOptions {
                             ytdlp: ytdlp.path(),
                             ffmpeg_location: ffmpeg.as_deref(),
-                            url: &entry.target_url,
+                            url: &item_url,
                             info_json_path: None,
-                            playlist_item: entry.playlist_item,
+                            playlist_item,
                             choice: &choice,
                             out_dir: &out_dir,
                             cookies_browser,
                             subtitles: Some(&subtitles),
                             section: None,
+                            container,
+                            sponsorblock: sponsorblock.as_ref(),
+                            embed_tags,
+                            subfolder: subfolder.as_deref(),
+                            filename_template: Some(&filename_template),
                         },
                         |ev| {
                             let _ = tx.send(AppEvent::DownloadProgress { run_id, event: ev });
@@ -1191,19 +1496,26 @@ impl AppState {
                 return;
             }
 
+            let first_opts = DownloadOptions {
+                ytdlp: ytdlp.path(),
+                ffmpeg_location: ffmpeg.as_deref(),
+                url: &url,
+                info_json_path: info_json.as_deref().map(TempInfoJson::path),
+                playlist_item: None,
+                choice: &choice,
+                out_dir: &out_dir,
+                cookies_browser,
+                subtitles: Some(&subtitles),
+                section: section.as_ref(),
+                container,
+                sponsorblock: sponsorblock.as_ref(),
+                embed_tags,
+                subfolder: None,
+                filename_template: Some(&filename_template),
+            };
+
             let first_attempt = download(
-                DownloadOptions {
-                    ytdlp: ytdlp.path(),
-                    ffmpeg_location: ffmpeg.as_deref(),
-                    url: &url,
-                    info_json_path: info_json.as_deref().map(TempInfoJson::path),
-                    playlist_item: None,
-                    choice: &choice,
-                    out_dir: &out_dir,
-                    cookies_browser,
-                    subtitles: Some(&subtitles),
-                    section: section.as_ref(),
-                },
+                first_opts.clone(),
                 |ev| {
                     let _ = tx.send(AppEvent::DownloadProgress { run_id, event: ev });
                 },
@@ -1216,19 +1528,12 @@ impl AppState {
                 Err(err) if is_cancelled(&err) => return,
                 Err(_) if info_json.is_some() => {
                     let _ = tx.send(AppEvent::DownloadRefreshing { run_id });
+                    let retry_opts = DownloadOptions {
+                        info_json_path: None,
+                        ..first_opts
+                    };
                     match download(
-                        DownloadOptions {
-                            ytdlp: ytdlp.path(),
-                            ffmpeg_location: ffmpeg.as_deref(),
-                            url: &url,
-                            info_json_path: None,
-                            playlist_item: None,
-                            choice: &choice,
-                            out_dir: &out_dir,
-                            cookies_browser,
-                            subtitles: Some(&subtitles),
-                            section: section.as_ref(),
-                        },
+                        retry_opts,
                         |ev| {
                             let _ = tx.send(AppEvent::DownloadProgress { run_id, event: ev });
                         },
@@ -1270,12 +1575,17 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let app = AppState::new(
             TuiLaunchConfig {
-                initial_url: None,
+                initial_urls: Vec::new(),
                 clipboard_url: Some("https://youtu.be/dQw4w9WgXcQ".into()),
                 initial_theme_mode: ThemeMode::Auto,
                 initial_cookies: None,
                 initial_subs: SubtitleMode::Off,
                 initial_section: None,
+                initial_container: ContainerMode::Mp4,
+                initial_embed_tags: true,
+                initial_playlist_subfolder: false,
+                initial_filename_template: FilenameTemplate::Title,
+                initial_sponsorblock: SponsorBlockMode::Off,
                 out_dir: PathBuf::from("/tmp/pakuru-test"),
                 out_dir_overridden: false,
                 force_no_playlist: false,
@@ -1988,5 +2298,72 @@ mod tests {
             KeyModifiers::CONTROL,
         )));
         assert_eq!(app.url_input.value(), "");
+    }
+
+    #[test]
+    fn batch_queue_and_multiline_paste_enter_picking_cleanly() {
+        let (mut app, _rx) = make_app();
+        app.handle_terminal_event(Event::Paste(
+            "https://youtu.be/first\n# note\nhttps://youtu.be/second\n".into(),
+        ));
+        assert_eq!(app.url_queue.len(), 2);
+        app.handle_terminal_event(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        assert!(matches!(app.phase, Phase::Picking { .. }));
+        assert_eq!(app.pending_queue.len(), 2);
+
+        let rendered = render_at(&mut app, 110, 32);
+        let text = buf_text(&rendered);
+        assert!(text.contains("Batch Queue (2 links)"));
+        assert!(text.contains("[c] MP4"));
+        assert!(text.contains("[b] Sponsor:off"));
+        assert!(text.contains("[m] Tags:on"));
+        assert!(text.contains("[p] Folder:flat"));
+        assert!(text.contains("[n] Name:title"));
+
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::NONE,
+        )));
+        let mkv_text = buf_text(&render_at(&mut app, 110, 32));
+        assert!(mkv_text.contains("[c] MKV"));
+        assert!(mkv_text.contains("1080p · MKV"));
+    }
+
+    #[test]
+    fn history_picker_opens_filters_and_submits_or_loads_input() {
+        let (mut app, _rx) = make_app();
+        app.history_entries = vec![
+            HistoryEntry {
+                url: "https://youtu.be/one".into(),
+                title: Some("Rust Stream".into()),
+                platform: Some("YouTube".into()),
+                saved_at_unix: 100,
+            },
+            HistoryEntry {
+                url: "https://x.com/two".into(),
+                title: Some("Synthwave Clip".into()),
+                platform: Some("X / Twitter".into()),
+                saved_at_unix: 50,
+            },
+        ];
+        app.open_history_picker();
+        let modal = buf_text(&render_at(&mut app, 100, 30));
+        assert!(modal.contains("History (2)"));
+        assert!(modal.contains("Rust Stream"));
+
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::NONE,
+        )));
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+        )));
+        let filtered = buf_text(&render_at(&mut app, 100, 30));
+        assert!(filtered.contains("History (1/2)"));
+
+        app.handle_terminal_event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+        assert!(app.history_picker.is_none());
+        assert_eq!(app.url_input.value(), "https://x.com/two");
     }
 }

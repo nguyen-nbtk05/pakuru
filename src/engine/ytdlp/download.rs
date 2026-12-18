@@ -8,7 +8,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::CancelledError;
 use super::choices::{ChoiceKind, DownloadChoice};
-use crate::core::options::{CookieBrowser, SubtitleMode, TimeRange};
+use crate::core::options::{
+    ContainerMode, CookieBrowser, FilenameTemplate, SponsorBlockMode, SubtitleMode, TimeRange,
+    sanitize_folder_name,
+};
 
 const PROGRESS_PREFIX: &str = "PAKURU|";
 
@@ -28,6 +31,7 @@ pub enum DownloadEvent {
     Processing,
 }
 
+#[derive(Clone)]
 pub struct DownloadOptions<'a> {
     pub ytdlp: &'a Path,
     pub ffmpeg_location: Option<&'a Path>,
@@ -39,6 +43,11 @@ pub struct DownloadOptions<'a> {
     pub cookies_browser: Option<CookieBrowser>,
     pub subtitles: Option<&'a SubtitleMode>,
     pub section: Option<&'a TimeRange>,
+    pub container: ContainerMode,
+    pub sponsorblock: Option<&'a SponsorBlockMode>,
+    pub embed_tags: bool,
+    pub subfolder: Option<&'a str>,
+    pub filename_template: Option<&'a FilenameTemplate>,
 }
 
 pub fn resolve_out_dir(out_dir: &Path) -> Result<PathBuf> {
@@ -58,7 +67,7 @@ pub fn build_download_args(opts: &DownloadOptions<'_>, output_template: &Path) -
         args.push(opts.url.to_string());
     }
 
-    args.extend(opts.choice.args.iter().cloned());
+    args.extend(opts.choice.effective_args(opts.container));
     if let Some(item) = opts.playlist_item {
         args.push("--playlist-items".into());
         args.push(item.to_string());
@@ -89,6 +98,18 @@ pub fn build_download_args(opts: &DownloadOptions<'_>, output_template: &Path) -
             range.as_ytdlp_arg(),
             "--force-keyframes-at-cuts".into(),
         ]);
+    }
+
+    if let Some(cats) = opts.sponsorblock.and_then(SponsorBlockMode::ytdlp_categories) {
+        args.push("--sponsorblock-remove".into());
+        args.push(cats.into());
+    }
+
+    if opts.embed_tags {
+        args.push("--embed-metadata".into());
+        if opts.choice.supports_thumbnail_embed(opts.container) {
+            args.push("--embed-thumbnail".into());
+        }
     }
 
     let progress_template = format!(
@@ -127,13 +148,18 @@ where
     F: FnMut(DownloadEvent),
 {
     let abs_out_dir = resolve_out_dir(opts.out_dir)?;
-    tokio::fs::create_dir_all(&abs_out_dir).await?;
-
-    let output_template = if opts.playlist_item.is_some() {
-        abs_out_dir.join("%(title).50s-%(playlist_index)s.%(ext)s")
-    } else {
-        abs_out_dir.join("%(title).60s.%(ext)s")
+    let target_dir = match opts.subfolder.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(folder) => abs_out_dir.join(sanitize_folder_name(folder)),
+        None => abs_out_dir,
     };
+    tokio::fs::create_dir_all(&target_dir).await?;
+
+    let tpl = opts
+        .filename_template
+        .cloned()
+        .unwrap_or_default()
+        .ytdlp_template(opts.playlist_item.is_some());
+    let output_template = target_dir.join(tpl);
     let args = build_download_args(&opts, &output_template);
 
     let mut command = Command::new(opts.ytdlp);
@@ -436,13 +462,15 @@ mod tests {
     }
 
     #[test]
-    fn builds_download_args_with_cookies_subtitles_and_section() {
+    fn builds_download_args_with_cookies_subtitles_tags_container_and_section() {
         use crate::core::options::parse_time_range;
-        use crate::engine::ytdlp::choices::{best_video_choice, mp3_audio_choice};
+        use crate::engine::ytdlp::choices::{best_video_choice, mp3_audio_choice, wav_audio_choice};
 
         let video_choice = best_video_choice();
         let audio_choice = mp3_audio_choice(None);
+        let wav_choice = wav_audio_choice(None);
         let subs = SubtitleMode::ViEn;
+        let sb = SponsorBlockMode::Sponsors;
         let range = parse_time_range("01:20-02:45").unwrap();
         let tpl = Path::new("/tmp/out/%(title)s.%(ext)s");
 
@@ -458,6 +486,11 @@ mod tests {
                 cookies_browser: Some(CookieBrowser::Chrome),
                 subtitles: Some(&subs),
                 section: Some(&range),
+                container: ContainerMode::Mkv,
+                sponsorblock: Some(&sb),
+                embed_tags: true,
+                subfolder: None,
+                filename_template: None,
             },
             tpl,
         );
@@ -474,6 +507,18 @@ mod tests {
                 .any(|w| w == ["--download-sections", "*01:20-02:45"])
         );
         assert!(video_args.iter().any(|a| a == "--force-keyframes-at-cuts"));
+        assert!(
+            video_args
+                .windows(2)
+                .any(|w| w == ["--merge-output-format", "mkv"])
+        );
+        assert!(
+            video_args
+                .windows(2)
+                .any(|w| w == ["--sponsorblock-remove", "sponsor"])
+        );
+        assert!(video_args.iter().any(|a| a == "--embed-metadata"));
+        assert!(video_args.iter().any(|a| a == "--embed-thumbnail"));
 
         let audio_args = build_download_args(
             &DownloadOptions {
@@ -487,10 +532,40 @@ mod tests {
                 cookies_browser: None,
                 subtitles: Some(&subs),
                 section: None,
+                container: ContainerMode::Mp4,
+                sponsorblock: None,
+                embed_tags: true,
+                subfolder: None,
+                filename_template: None,
             },
             tpl,
         );
         assert!(!audio_args.iter().any(|a| a == "--embed-subs"));
         assert!(!audio_args.iter().any(|a| a == "--cookies-from-browser"));
+        assert!(audio_args.iter().any(|a| a == "--embed-metadata"));
+        assert!(audio_args.iter().any(|a| a == "--embed-thumbnail"));
+
+        let wav_args = build_download_args(
+            &DownloadOptions {
+                ytdlp: Path::new("yt-dlp"),
+                ffmpeg_location: None,
+                url: "https://youtu.be/abc",
+                info_json_path: None,
+                playlist_item: None,
+                choice: &wav_choice,
+                out_dir: Path::new("/tmp/out"),
+                cookies_browser: None,
+                subtitles: None,
+                section: None,
+                container: ContainerMode::Mp4,
+                sponsorblock: None,
+                embed_tags: true,
+                subfolder: None,
+                filename_template: None,
+            },
+            tpl,
+        );
+        assert!(wav_args.iter().any(|a| a == "--embed-metadata"));
+        assert!(!wav_args.iter().any(|a| a == "--embed-thumbnail"));
     }
 }

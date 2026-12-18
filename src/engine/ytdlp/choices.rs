@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use super::probe::{RawFormat, VideoInfo};
 use crate::core::format::format_bytes;
+use crate::core::options::ContainerMode;
 
 const MAX_VIDEO_CHOICES: usize = 8;
 
@@ -18,6 +19,58 @@ pub struct DownloadChoice {
     pub meta: String,
     pub kind: ChoiceKind,
     pub args: Vec<String>,
+}
+
+impl DownloadChoice {
+    /// Returns the display label updated for the selected container mode.
+    pub fn display_primary(&self, container: ContainerMode) -> String {
+        if self.kind != ChoiceKind::Video || container == ContainerMode::Mp4 {
+            return self.primary.clone();
+        }
+        if let Some(stem) = self.primary.strip_suffix(" · MP4") {
+            format!("{stem} · {}", container.display_label())
+        } else {
+            self.primary.clone()
+        }
+    }
+
+    /// Returns `yt-dlp` arguments adjusted for `container`.
+    pub fn effective_args(&self, container: ContainerMode) -> Vec<String> {
+        if self.kind != ChoiceKind::Video || container == ContainerMode::Mp4 {
+            return self.args.clone();
+        }
+        let mut out = Vec::with_capacity(self.args.len());
+        let mut skip_next = false;
+        for (i, arg) in self.args.iter().enumerate() {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if arg == "--merge-output-format" {
+                if let Some(fmt) = container.ytdlp_merge_format() {
+                    out.push(arg.clone());
+                    out.push(fmt.to_string());
+                }
+                if self.args.get(i + 1).is_some() {
+                    skip_next = true;
+                }
+                continue;
+            }
+            out.push(arg.clone());
+        }
+        out
+    }
+
+    /// Returns true when `--embed-thumbnail` is safe to pass for this output container/format.
+    pub fn supports_thumbnail_embed(&self, container: ContainerMode) -> bool {
+        if self.kind == ChoiceKind::Audio {
+            return !self
+                .args
+                .windows(2)
+                .any(|w| w[0] == "--audio-format" && w[1].eq_ignore_ascii_case("wav"));
+        }
+        container != ContainerMode::Best
+    }
 }
 
 pub fn best_video_choice() -> DownloadChoice {
@@ -38,6 +91,16 @@ pub fn best_video_choice() -> DownloadChoice {
 /// Builds the audio-only MP3 download choice.
 pub fn mp3_audio_choice(audio_size_label: Option<&str>) -> DownloadChoice {
     extracted_audio_choice("MP3", "mp3", audio_size_label)
+}
+
+/// Builds the audio-only M4A download choice.
+pub fn m4a_audio_choice(audio_size_label: Option<&str>) -> DownloadChoice {
+    extracted_audio_choice("M4A", "m4a", audio_size_label)
+}
+
+/// Builds the audio-only FLAC download choice.
+pub fn flac_audio_choice(audio_size_label: Option<&str>) -> DownloadChoice {
+    extracted_audio_choice("FLAC", "flac", audio_size_label)
 }
 
 /// Builds the audio-only WAV download choice.
@@ -188,6 +251,15 @@ pub fn build_choices(info: &VideoInfo) -> Vec<DownloadChoice> {
         .map(format_bytes)
         .filter(|s| !s.is_empty());
     choices.push(mp3_audio_choice(audio_size_formatted.as_deref()));
+    choices.push(m4a_audio_choice(audio_size_formatted.as_deref()));
+
+    // Estimate lossless FLAC size (~60% of 16-bit 44.1 kHz stereo PCM).
+    let flac_size_formatted = duration
+        .filter(|&d| d.is_finite() && d > 0.0)
+        .map(|d| 105_000.0 * d)
+        .map(format_bytes)
+        .filter(|s| !s.is_empty());
+    choices.push(flac_audio_choice(flac_size_formatted.as_deref()));
 
     // Estimate 16-bit 44.1 kHz stereo uncompressed PCM size (~176.4 KB/s).
     let wav_size_formatted = duration
@@ -252,6 +324,8 @@ pub fn build_playlist_choices() -> Vec<DownloadChoice> {
     }
     choices.push(best_video_choice());
     choices.push(mp3_audio_choice(None));
+    choices.push(m4a_audio_choice(None));
+    choices.push(flac_audio_choice(None));
     choices.push(wav_audio_choice(None));
     choices
 }
@@ -326,7 +400,7 @@ mod tests {
         };
 
         let choices = build_choices(&info);
-        assert_eq!(choices.len(), 4);
+        assert_eq!(choices.len(), 6);
         assert_eq!(choices[0].primary, "1080p60 · MP4");
         assert!(choices[0].meta.starts_with('~'));
         assert!(choices[0].meta.contains("H.264"));
@@ -337,9 +411,11 @@ mod tests {
         assert_eq!(choices[2].primary, "Audio only · MP3");
         assert!(choices[2].label.starts_with("Audio only · MP3 · ~"));
         assert_eq!(choices[2].kind, ChoiceKind::Audio);
-        assert_eq!(choices[3].primary, "Audio only · WAV");
-        assert!(choices[3].label.starts_with("Audio only · WAV · ~"));
-        assert_eq!(choices[3].kind, ChoiceKind::Audio);
+        assert_eq!(choices[3].primary, "Audio only · M4A");
+        assert_eq!(choices[4].primary, "Audio only · FLAC");
+        assert_eq!(choices[5].primary, "Audio only · WAV");
+        assert!(choices[5].label.starts_with("Audio only · WAV · ~"));
+        assert_eq!(choices[5].kind, ChoiceKind::Audio);
 
         let empty = VideoInfo {
             title: "Empty".into(),
@@ -353,10 +429,12 @@ mod tests {
             formats: None,
         };
         let fallback = build_choices(&empty);
-        assert_eq!(fallback.len(), 3);
+        assert_eq!(fallback.len(), 5);
         assert_eq!(fallback[0].label, "Best available · MP4");
         assert_eq!(fallback[1].label, "Audio only · MP3");
-        assert_eq!(fallback[2].label, "Audio only · WAV");
+        assert_eq!(fallback[2].label, "Audio only · M4A");
+        assert_eq!(fallback[3].label, "Audio only · FLAC");
+        assert_eq!(fallback[4].label, "Audio only · WAV");
     }
 
     #[test]
@@ -399,6 +477,33 @@ mod tests {
         assert_eq!(choices[2].label, "1080p · MP4");
         assert_eq!(choices[5].label, "Best available · MP4");
         assert_eq!(choices[6].label, "Audio only · MP3");
-        assert_eq!(choices[7].label, "Audio only · WAV");
+        assert_eq!(choices[7].label, "Audio only · M4A");
+        assert_eq!(choices[8].label, "Audio only · FLAC");
+        assert_eq!(choices[9].label, "Audio only · WAV");
+
+        assert_eq!(
+            choices[2].display_primary(ContainerMode::Mkv),
+            "1080p · MKV"
+        );
+        assert_eq!(
+            choices[2].display_primary(ContainerMode::Best),
+            "1080p · BEST"
+        );
+        assert!(
+            choices[2]
+                .effective_args(ContainerMode::Mkv)
+                .windows(2)
+                .any(|w| w == ["--merge-output-format", "mkv"])
+        );
+        assert!(
+            !choices[2]
+                .effective_args(ContainerMode::Best)
+                .iter()
+                .any(|a| a == "--merge-output-format")
+        );
+        assert!(choices[6].supports_thumbnail_embed(ContainerMode::Mp4));
+        assert!(choices[7].supports_thumbnail_embed(ContainerMode::Mp4));
+        assert!(choices[8].supports_thumbnail_embed(ContainerMode::Mp4));
+        assert!(!choices[9].supports_thumbnail_embed(ContainerMode::Mp4));
     }
 }

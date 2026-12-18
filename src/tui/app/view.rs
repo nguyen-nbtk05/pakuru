@@ -11,7 +11,7 @@ use crate::core::format::{
     format_bytes, format_count, format_duration, format_eta, format_speed, format_upload_date,
     shorten_path, truncate, wrap_text,
 };
-use crate::core::options::CookieBrowser;
+use crate::core::options::{ContainerMode, CookieBrowser, SponsorBlockMode};
 use crate::core::platforms::{detect_platform, is_probably_url};
 use crate::core::theme::Theme;
 use crate::engine::ytdlp::{ChoiceKind, DownloadChoice, DownloadProgress};
@@ -28,7 +28,9 @@ use crate::tui::widgets::panel::{Panel, render_scrollbar, write_str};
 use crate::tui::widgets::progress_bar::{
     render_progress_bar, render_shimmer_progress_bar, spinner_char,
 };
-use crate::tui::widgets::shortcuts::{ShortcutItem, render_pill_row, render_shortcuts};
+use crate::tui::widgets::shortcuts::{
+    ShortcutItem, count_pill_rows, render_pill_row, render_shortcuts,
+};
 use crate::tui::widgets::thumbnail::{ThumbnailState, render_thumbnail, render_thumbnail_loading};
 
 const PAKURU_BUTTON: &str = "Pakuru";
@@ -142,9 +144,13 @@ impl AppState {
             self.phase,
             Phase::PlaylistPicking(_) | Phase::Picking { .. } | Phase::Downloading { .. }
         );
+        let history_modal_compact = matches!(self.phase, Phase::Input { .. })
+            && self.history_picker.is_some();
         let (logo_w, logo_rows) = logo_dimensions(columns);
         let header_height = if compact_header {
             if ws.height >= 10 { 2 } else { 0 }
+        } else if history_modal_compact {
+            0
         } else {
             logo_rows + 4 // logo + gap + tagline + subtitle + gap
         };
@@ -172,6 +178,7 @@ impl AppState {
         let mut y = start_y;
 
         // 1. Header (Hero logo on Home/Probing/Done/Error, compact breadcrumb otherwise)
+        let show_hero = !compact_header && !history_modal_compact;
         if compact_header {
             if header_height > 0 && y < ws.bottom() {
                 let step = match &self.phase {
@@ -193,7 +200,7 @@ impl AppState {
                 );
                 y = y.saturating_add(header_height);
             }
-        } else {
+        } else if show_hero {
             // Hero Logo
             let logo_x = ws.x + (columns.saturating_sub(logo_w)) / 2;
             let logo_rect = Rect::new(
@@ -254,6 +261,7 @@ impl AppState {
 
     fn has_thumbnail_slot(&self) -> bool {
         self.pending_entries.is_empty()
+            && self.pending_queue.is_empty()
             && matches!(
                 self.thumbnail,
                 ThumbnailState::Loading | ThumbnailState::Ready(_)
@@ -265,12 +273,15 @@ impl AppState {
         avail_width: u16,
         max_body_h: u16,
         content_width: u16,
+        highlight: usize,
     ) -> PickingMetrics {
         let cw = content_width.min(avail_width);
+        let pills = self.build_picking_pills(highlight);
+        let pill_rows = count_pill_rows(cw, &pills).clamp(1, 2);
         let opts_h = if self.clip_editing {
             2 + u16::from(self.clip_error.is_some())
         } else {
-            2
+            pill_rows + 1
         };
         let avail_main_h = max_body_h.saturating_sub(opts_h).max(4);
         let has_thumb = self.has_thumbnail_slot();
@@ -357,8 +368,12 @@ impl AppState {
     ) -> u16 {
         match &self.phase {
             Phase::Input { warning } => {
+                if self.history_picker.is_some() {
+                    return ws.height.saturating_sub(2).clamp(6, 18);
+                }
                 let has_sub = warning.is_some()
                     || self.toast.is_some()
+                    || !self.url_queue.is_empty()
                     || self.available_update.is_some()
                     || (self.clipboard_url.is_some() && self.url_input.is_empty())
                     || (self.clipboard_url.is_some()
@@ -374,7 +389,7 @@ impl AppState {
                 let warn_h = u16::from(picker.warning.is_some());
                 2 + panel_h + warn_h
             }
-            Phase::Picking { .. } => {
+            Phase::Picking { highlight } => {
                 if let Some(ref fp) = self.folder_picker {
                     let cw = content_width.min(ws.width);
                     let preset_rows = if cw >= 66 { 1 } else { 2 };
@@ -396,6 +411,7 @@ impl AppState {
                     ws.width,
                     ws.height.saturating_sub(header_height),
                     content_width,
+                    *highlight,
                 );
                 m.main_h + m.opts_h
             }
@@ -447,6 +463,22 @@ impl AppState {
         let shimmer_phase = self.shimmer_phase(now);
         let done_pulsing = self.is_done_pulsing(now);
 
+        if matches!(self.phase, Phase::Input { .. })
+            && let Some(mut hp) = self.history_picker.take()
+        {
+            let mw = content_width.min(area.width).min(86);
+            let mx = area.x + (area.width.saturating_sub(mw)) / 2;
+            hp.render(
+                Rect::new(mx, area.y, mw, area.height),
+                buf,
+                self.hovered_action,
+                theme,
+                &mut self.hit_map,
+            );
+            self.history_picker = Some(hp);
+            return;
+        }
+
         match &mut self.phase {
             Phase::Input { warning } => {
                 let frame_rect = Rect::new(input_x, area.y, total_input_w, 3.min(area.height));
@@ -457,7 +489,12 @@ impl AppState {
                 } else {
                     None
                 };
-                let title_str = live_title.as_deref().unwrap_or("Paste a link");
+                let default_title = if self.url_queue.is_empty() {
+                    "Paste a link".to_string()
+                } else {
+                    format!("Paste next link ({} queued)", self.url_queue.len())
+                };
+                let title_str = live_title.as_deref().unwrap_or(&default_title);
                 let (text_rect, btn_rect) = render_framed_input(
                     frame_rect,
                     buf,
@@ -487,6 +524,26 @@ impl AppState {
                             theme.bold_accent_style()
                         };
                         (Some(tmsg.clone()), st)
+                    } else if !self.url_queue.is_empty() {
+                        let preview = self
+                            .url_queue
+                            .iter()
+                            .take(3)
+                            .map(|u| detect_platform(u).label.into_owned())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let suffix = if self.url_queue.len() > 3 {
+                            ", …"
+                        } else {
+                            ""
+                        };
+                        (
+                            Some(format!(
+                                "Queue ({}): {preview}{suffix} · alt+↵ add · ↵ start",
+                                self.url_queue.len()
+                            )),
+                            theme.accent_style(),
+                        )
                     } else if self.clipboard_url.is_some() && self.url_input.is_empty() {
                         (
                             Some("Link in your clipboard — ⇥ to paste it".to_string()),
@@ -595,7 +652,8 @@ impl AppState {
                 let title = self.info_title();
                 let meta = self.picking_meta_line();
                 let extra_meta = self.picking_extra_meta_line();
-                let metrics = self.compute_picking_metrics(area.width, area.height, content_width);
+                let metrics =
+                    self.compute_picking_metrics(area.width, area.height, content_width, hl);
                 let avail_main_h = area.height.saturating_sub(metrics.opts_h).max(4);
                 let panel_h = metrics.panel_h.min(avail_main_h);
 
@@ -655,10 +713,12 @@ impl AppState {
                             (panel_h + metrics.save_gap + metrics.save_h).min(avail_main_h);
                         let card_h = metrics.left_h.max(right_h).min(avail_main_h).max(5);
                         let card_rect = Rect::new(cx, area.y, left_w, card_h);
-                        let card_title = if self.pending_entries.is_empty() {
-                            "Video"
-                        } else {
+                        let card_title = if !self.pending_queue.is_empty() {
+                            "Batch"
+                        } else if !self.pending_entries.is_empty() {
                             "Playlist"
+                        } else {
+                            "Video"
                         };
                         Panel {
                             title: card_title,
@@ -724,6 +784,7 @@ impl AppState {
                         buf,
                         &self.choices,
                         hl,
+                        self.container,
                         reveal,
                         theme,
                         &mut self.hit_map,
@@ -775,6 +836,7 @@ impl AppState {
                             buf,
                             &self.choices,
                             hl,
+                            self.container,
                             reveal,
                             theme,
                             &mut self.hit_map,
@@ -1102,6 +1164,94 @@ impl AppState {
         }
     }
 
+    fn build_picking_pills(&self, highlight: usize) -> Vec<(String, String, bool, ClickAction)> {
+        let is_video = self
+            .choices
+            .get(highlight)
+            .is_some_and(|c| c.kind == ChoiceKind::Video);
+        let subs_text = if is_video {
+            self.subtitles.short_label().into_owned()
+        } else {
+            "n/a".to_string()
+        };
+        let is_batch = !self.pending_entries.is_empty() || !self.pending_queue.is_empty();
+
+        let mut pills: Vec<(String, String, bool, ClickAction)> = Vec::new();
+        if let Some(browser) = self.cookies_browser {
+            pills.push((
+                "^b".to_string(),
+                browser.login_label().to_string(),
+                true,
+                ClickAction::CycleCookies,
+            ));
+        }
+        if is_video {
+            pills.push((
+                "c".to_string(),
+                self.container.display_label().to_string(),
+                self.container != ContainerMode::Mp4,
+                ClickAction::CycleContainer,
+            ));
+        }
+        pills.push((
+            "s".to_string(),
+            format!("Subs:{subs_text}"),
+            is_video && self.subtitles.ytdlp_langs().is_some(),
+            ClickAction::CycleSubtitles,
+        ));
+        if !is_batch {
+            let clip_text = self
+                .clip_section
+                .as_ref()
+                .map(|r| r.display_label())
+                .unwrap_or_else(|| "full".to_string());
+            pills.push((
+                "t".to_string(),
+                format!("Clip:{clip_text}"),
+                self.clip_section.is_some(),
+                ClickAction::EditClipSection,
+            ));
+        }
+        pills.push((
+            "b".to_string(),
+            self.sponsorblock.pill_label().into_owned(),
+            self.sponsorblock != SponsorBlockMode::Off,
+            ClickAction::CycleSponsorBlock,
+        ));
+        pills.push((
+            "m".to_string(),
+            if self.embed_tags {
+                "Tags:on".to_string()
+            } else {
+                "Tags:off".to_string()
+            },
+            self.embed_tags,
+            ClickAction::ToggleEmbedTags,
+        ));
+        if is_batch {
+            pills.push((
+                "p".to_string(),
+                if self.playlist_subfolder {
+                    "Folder:sub".to_string()
+                } else {
+                    "Folder:flat".to_string()
+                },
+                self.playlist_subfolder,
+                ClickAction::TogglePlaylistSubfolder,
+            ));
+        }
+        pills.push((
+            "n".to_string(),
+            self.filename_template.pill_label().into_owned(),
+            !matches!(
+                self.filename_template,
+                crate::core::options::FilenameTemplate::Title
+            ),
+            ClickAction::CycleFilenameTemplate,
+        ));
+        pills
+    }
+
     fn render_picking_options(
         &mut self,
         area: Rect,
@@ -1159,45 +1309,7 @@ impl AppState {
             return;
         }
 
-        let is_video = self
-            .choices
-            .get(highlight)
-            .is_some_and(|c| c.kind == ChoiceKind::Video);
-        let subs_text = if is_video {
-            self.subtitles.short_label().into_owned()
-        } else {
-            "n/a".to_string()
-        };
-
-        let mut pills: Vec<(String, String, bool, ClickAction)> = Vec::new();
-        if let Some(browser) = self.cookies_browser {
-            pills.push((
-                "^b".to_string(),
-                browser.login_label().to_string(),
-                true,
-                ClickAction::CycleCookies,
-            ));
-        }
-        pills.push((
-            "s".to_string(),
-            format!("Subs:{subs_text}"),
-            is_video && self.subtitles.ytdlp_langs().is_some(),
-            ClickAction::CycleSubtitles,
-        ));
-        if self.pending_entries.is_empty() {
-            let clip_text = self
-                .clip_section
-                .as_ref()
-                .map(|r| r.display_label())
-                .unwrap_or_else(|| "full".to_string());
-            pills.push((
-                "t".to_string(),
-                format!("Clip:{clip_text}"),
-                self.clip_section.is_some(),
-                ClickAction::EditClipSection,
-            ));
-        }
-
+        let pills = self.build_picking_pills(highlight);
         render_pill_row(
             area,
             buf,
@@ -1286,7 +1398,9 @@ impl AppState {
     }
 
     fn info_title(&self) -> String {
-        if !self.pending_entries.is_empty() {
+        if !self.pending_queue.is_empty() {
+            format!("Batch Queue ({} links)", self.pending_queue.len())
+        } else if !self.pending_entries.is_empty() {
             let pl_title = self
                 .playlist_backup
                 .as_ref()
@@ -1302,6 +1416,9 @@ impl AppState {
     }
 
     fn picking_meta_line(&self) -> String {
+        if !self.pending_queue.is_empty() {
+            return "▸ Sequential batch download".to_string();
+        }
         let label = self
             .platform
             .as_ref()
@@ -1343,6 +1460,19 @@ impl AppState {
     }
 
     fn picking_extra_meta_line(&self) -> Option<String> {
+        if !self.pending_queue.is_empty() {
+            let hosts: Vec<String> = self
+                .pending_queue
+                .iter()
+                .take(3)
+                .map(|u| detect_platform(u).label.into_owned())
+                .collect();
+            let mut summary = hosts.join(" · ");
+            if self.pending_queue.len() > 3 {
+                summary.push_str(&format!(" · +{}", self.pending_queue.len() - 3));
+            }
+            return Some(summary);
+        }
         if !self.pending_entries.is_empty() {
             return None;
         }
@@ -1365,31 +1495,80 @@ impl AppState {
         let theme_label = self.theme_mode.footer_label();
         let mut items: Vec<ShortcutItem<'static>> = match &self.phase {
             Phase::Input { .. } => {
-                let mut v = vec![ShortcutItem {
-                    key: "↵",
-                    label: "Pakuru",
-                    action: Some(ClickAction::Confirm),
-                }];
-                if self.url_input.has_history() {
+                if self.history_picker.is_some() {
+                    vec![
+                        ShortcutItem {
+                            key: "↑↓",
+                            label: "Move",
+                            action: None,
+                        },
+                        ShortcutItem {
+                            key: "↵",
+                            label: "Pakuru",
+                            action: Some(ClickAction::Confirm),
+                        },
+                        ShortcutItem {
+                            key: "tab",
+                            label: "Edit",
+                            action: None,
+                        },
+                        ShortcutItem {
+                            key: "del",
+                            label: "Remove",
+                            action: None,
+                        },
+                        ShortcutItem {
+                            key: "esc",
+                            label: "Close",
+                            action: Some(ClickAction::BackOrCancel),
+                        },
+                        ShortcutItem {
+                            key: "^c",
+                            label: "Quit",
+                            action: Some(ClickAction::Quit),
+                        },
+                    ]
+                } else {
+                    let mut v = vec![
+                        ShortcutItem {
+                            key: "↵",
+                            label: "Pakuru",
+                            action: Some(ClickAction::Confirm),
+                        },
+                        ShortcutItem {
+                            key: "alt+↵",
+                            label: "Queue",
+                            action: Some(ClickAction::QueueUrl),
+                        },
+                    ];
+                    if !self.url_queue.is_empty() {
+                        v.push(ShortcutItem {
+                            key: "⌫",
+                            label: "Pop",
+                            action: Some(ClickAction::ClearQueue),
+                        });
+                    }
+                    if !self.history_entries.is_empty() || self.url_input.has_history() {
+                        v.push(ShortcutItem {
+                            key: "^h",
+                            label: "History",
+                            action: Some(ClickAction::OpenHistory),
+                        });
+                    }
+                    if let Some(browser) = self.cookies_browser {
+                        v.push(ShortcutItem {
+                            key: "^b",
+                            label: browser.login_label(),
+                            action: Some(ClickAction::CycleCookies),
+                        });
+                    }
                     v.push(ShortcutItem {
-                        key: "↑",
-                        label: "History",
-                        action: None,
+                        key: "^c",
+                        label: "Quit",
+                        action: Some(ClickAction::Quit),
                     });
+                    v
                 }
-                if let Some(browser) = self.cookies_browser {
-                    v.push(ShortcutItem {
-                        key: "^b",
-                        label: browser.login_label(),
-                        action: Some(ClickAction::CycleCookies),
-                    });
-                }
-                v.push(ShortcutItem {
-                    key: "^c",
-                    label: "Quit",
-                    action: Some(ClickAction::Quit),
-                });
-                v
             }
             Phase::Probing { .. } | Phase::Downloading { .. } => vec![
                 ShortcutItem {
@@ -1590,11 +1769,13 @@ fn render_done_actions(
     render_pill_row(area, buf, &pills, hovered, theme, hit_map);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_choice_panel(
     area: Rect,
     buf: &mut Buffer,
     choices: &[DownloadChoice],
     highlight: usize,
+    container: ContainerMode,
     reveal_progress: f64,
     theme: Theme,
     hit_map: &mut HitMap,
@@ -1653,7 +1834,8 @@ fn render_choice_panel(
             ChoiceKind::Audio => "♪ ",
             ChoiceKind::Video => "▶ ",
         };
-        let left_text = format!("{prefix}{}", choice.primary);
+        let primary_label = choice.display_primary(container);
+        let left_text = format!("{prefix}{primary_label}");
         let show_right =
             !choice.meta.is_empty() && (inner.width as usize) >= choice.meta.width() + 14;
         let right_text = if show_right { choice.meta.as_str() } else { "" };

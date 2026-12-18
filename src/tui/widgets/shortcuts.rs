@@ -132,22 +132,17 @@ pub fn render_shortcuts(
     rendered_rows as u16
 }
 
-/// Renders centered pill badges (`[k] label`) across one or more rows, recording click regions.
-pub fn render_pill_row(
-    area: Rect,
-    buf: &mut Buffer,
-    pills: &[(String, String, bool, ClickAction)],
-    hovered: Option<ClickAction>,
-    theme: Theme,
-    hit_map: &mut HitMap,
-) {
-    if area.width == 0 || area.height == 0 || pills.is_empty() {
-        return;
-    }
+const PILL_SEP: &str = "   ";
 
-    const SEP: &str = "   ";
-    let sep_w = SEP.width();
-    let max_w = area.width as usize;
+fn wrap_pill_rows<'a>(
+    max_width: u16,
+    pills: &'a [(String, String, bool, ClickAction)],
+) -> Vec<Vec<&'a (String, String, bool, ClickAction)>> {
+    if max_width == 0 || pills.is_empty() {
+        return Vec::new();
+    }
+    let sep_w = PILL_SEP.width();
+    let max_w = max_width as usize;
 
     let mut rows: Vec<Vec<&(String, String, bool, ClickAction)>> = Vec::new();
     let mut cur_row: Vec<&(String, String, bool, ClickAction)> = Vec::new();
@@ -169,6 +164,29 @@ pub fn render_pill_row(
     if !cur_row.is_empty() {
         rows.push(cur_row);
     }
+    rows
+}
+
+/// Counts wrapped rows needed by `render_pill_row` for `max_width`.
+pub fn count_pill_rows(max_width: u16, pills: &[(String, String, bool, ClickAction)]) -> u16 {
+    wrap_pill_rows(max_width, pills).len() as u16
+}
+
+/// Renders centered pill badges (`[k] label`) across one or more rows, recording click regions.
+pub fn render_pill_row(
+    area: Rect,
+    buf: &mut Buffer,
+    pills: &[(String, String, bool, ClickAction)],
+    hovered: Option<ClickAction>,
+    theme: Theme,
+    hit_map: &mut HitMap,
+) {
+    if area.width == 0 || area.height == 0 || pills.is_empty() {
+        return;
+    }
+
+    let sep_w = PILL_SEP.width();
+    let rows = wrap_pill_rows(area.width, pills);
 
     for (row_idx, row_pills) in rows.into_iter().take(area.height as usize).enumerate() {
         let total_w: usize = row_pills
@@ -181,7 +199,7 @@ pub fn render_pill_row(
 
         for (i, (key, label, active, action)) in row_pills.into_iter().enumerate() {
             if i > 0 {
-                x = write_str(buf, x, y, area.right(), SEP, theme.secondary_style());
+                x = write_str(buf, x, y, area.right(), PILL_SEP, theme.secondary_style());
             }
             let is_hovered = hovered == Some(*action);
             let key_badge = format!("[{key}]");

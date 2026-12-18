@@ -1,5 +1,6 @@
 mod cli;
 mod core;
+mod doctor;
 mod engine;
 mod headless;
 mod tui;
@@ -12,8 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::cli::Cli;
 use crate::core::clipboard::read_clipboard_url;
 use crate::core::history::load_state;
-use crate::core::options::{SubtitleMode, parse_time_range};
-use crate::core::theme::ThemeMode;
+use crate::core::options::parse_time_range;
 use crate::engine::update::{
     CURRENT_PAKURU_VERSION, PakuruUpdateOutcome, UpdateOutcome, cleanup_old_executable_backup,
     is_newer_version, maybe_spawn_background_update, normalize_version_tag, run_update_command,
@@ -94,27 +94,37 @@ async fn main() {
     }
 
     let persisted = load_state();
+    let prefs = cli.resolve_prefs(&persisted, default_out_dir());
+
+    if cli.doctor {
+        let code = doctor::run(&persisted, &prefs.out_dir).await;
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return;
+    }
+
     let initial_update_available = persisted
         .latest_pakuru_version
         .as_deref()
         .filter(|latest| is_newer_version(CURRENT_PAKURU_VERSION, latest))
         .map(normalize_version_tag);
-    let effective_cookies = cli.cookies_from_browser.or(persisted.cookies_browser);
-    let effective_theme = cli.theme.or(persisted.theme).unwrap_or(ThemeMode::Auto);
-    let out_dir_overridden = cli.output.is_some();
-    let effective_out_dir = cli
-        .output
-        .clone()
-        .or(persisted.default_out_dir)
-        .unwrap_or_else(default_out_dir);
 
     if cli.is_headless() {
-        if let Err(err) = headless::run(&cli, effective_cookies, effective_out_dir).await {
+        if let Err(err) = headless::run(&cli, &persisted, default_out_dir()).await {
             eprintln!("pakuru: {err}");
             std::process::exit(1);
         }
         return;
     }
+
+    let initial_urls = match cli.collect_urls() {
+        Ok(urls) => urls,
+        Err(err) => {
+            eprintln!("pakuru: {err}");
+            std::process::exit(1);
+        }
+    };
 
     let initial_section = match cli.section.as_deref().map(parse_time_range).transpose() {
         Ok(range) => range,
@@ -123,14 +133,9 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let initial_subs = cli
-        .subs
-        .as_deref()
-        .map(|s| SubtitleMode::from_cli_arg(Some(s)))
-        .unwrap_or_default();
 
     // Check clipboard once on bare launch before entering raw/alternate screen.
-    let clipboard_url = if cli.url.is_none() && io::stdout().is_terminal() {
+    let clipboard_url = if initial_urls.is_empty() && io::stdout().is_terminal() {
         read_clipboard_url().await
     } else {
         None
@@ -139,14 +144,19 @@ async fn main() {
     maybe_spawn_background_update();
 
     match tui::run_tui(TuiLaunchConfig {
-        initial_url: cli.url,
+        initial_urls,
         clipboard_url,
-        initial_theme_mode: effective_theme,
-        initial_cookies: effective_cookies,
-        initial_subs,
+        initial_theme_mode: prefs.theme,
+        initial_cookies: prefs.cookies,
+        initial_subs: prefs.subs,
         initial_section,
-        out_dir: effective_out_dir,
-        out_dir_overridden,
+        initial_container: prefs.container,
+        initial_embed_tags: prefs.embed_tags,
+        initial_playlist_subfolder: prefs.playlist_subfolder,
+        initial_filename_template: prefs.filename_template,
+        initial_sponsorblock: prefs.sponsorblock,
+        out_dir: prefs.out_dir,
+        out_dir_overridden: prefs.out_dir_overridden,
         force_no_playlist: cli.no_playlist,
         animated: true,
         persist_prefs: true,

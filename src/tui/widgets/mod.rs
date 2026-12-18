@@ -1,6 +1,7 @@
 pub mod chrome;
 pub mod folder_picker;
 pub mod framed_input;
+pub mod history_picker;
 pub mod logo;
 pub mod panel;
 pub mod playlist_picker;

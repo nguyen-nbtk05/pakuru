@@ -13,7 +13,8 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    DisableLineWrap, EnableLineWrap, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+    enable_raw_mode,
 };
 use futures_util::StreamExt;
 use ratatui::Terminal;
@@ -31,7 +32,12 @@ struct TerminalGuard {
 impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            DisableLineWrap,
+            EnableMouseCapture
+        )?;
         let _ = execute!(io::stdout(), EnableBracketedPaste);
         Ok(Self { active: true })
     }
@@ -50,6 +56,7 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
+        EnableLineWrap,
         DisableBracketedPaste,
         DisableMouseCapture,
         LeaveAlternateScreen,
@@ -69,7 +76,7 @@ pub async fn run_tui(config: TuiLaunchConfig) -> Result<TuiOutcome> {
     let is_tty = io::stdout().is_terminal() && io::stdin().is_terminal();
     if !is_tty {
         anyhow::bail!(
-            "interactive mode requires a TTY. Use `--best <url>`, `--mp3 <url>`, or `--wav <url>` for non-interactive runs."
+            "interactive mode requires a TTY. Use `--best`, `--mp3`, `--m4a`, `--flac`, or `--wav` for non-interactive runs."
         );
     }
 

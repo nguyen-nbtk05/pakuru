@@ -215,6 +215,183 @@ fn parse_under_60(raw: &str) -> Result<u64, String> {
     Ok(val)
 }
 
+/// Preferred output container format for video downloads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContainerMode {
+    #[default]
+    Mp4,
+    Mkv,
+    Best,
+}
+
+impl ContainerMode {
+    pub const fn cycle_next(self) -> Self {
+        match self {
+            Self::Mp4 => Self::Mkv,
+            Self::Mkv => Self::Best,
+            Self::Best => Self::Mp4,
+        }
+    }
+
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Mp4 => "MP4",
+            Self::Mkv => "MKV",
+            Self::Best => "BEST",
+        }
+    }
+
+    pub const fn ytdlp_merge_format(self) -> Option<&'static str> {
+        match self {
+            Self::Mp4 => Some("mp4"),
+            Self::Mkv => Some("mkv"),
+            Self::Best => None,
+        }
+    }
+}
+
+/// SponsorBlock segment removal mode via `yt-dlp --sponsorblock-remove`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SponsorBlockMode {
+    #[default]
+    Off,
+    Sponsors,
+    All,
+    Custom(String),
+}
+
+impl SponsorBlockMode {
+    pub fn cycle_next(&self) -> Self {
+        match self {
+            Self::Off => Self::Sponsors,
+            Self::Sponsors => Self::All,
+            Self::All | Self::Custom(_) => Self::Off,
+        }
+    }
+
+    pub fn from_cli_arg(value: Option<&str>) -> Self {
+        let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Self::Sponsors;
+        };
+        match raw.to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" | "0" => Self::Off,
+            "sponsor" | "sponsors" => Self::Sponsors,
+            "all" | "default" => Self::All,
+            _ => Self::Custom(raw.to_string()),
+        }
+    }
+
+    pub fn ytdlp_categories(&self) -> Option<&str> {
+        match self {
+            Self::Off => None,
+            Self::Sponsors => Some("sponsor"),
+            Self::All => Some("all"),
+            Self::Custom(cats) => Some(cats.as_str()),
+        }
+    }
+
+    pub fn pill_label(&self) -> Cow<'static, str> {
+        match self {
+            Self::Off => Cow::Borrowed("Sponsor:off"),
+            Self::Sponsors => Cow::Borrowed("Sponsor:sponsors"),
+            Self::All => Cow::Borrowed("Sponsor:all"),
+            Self::Custom(cats) => Cow::Owned(format!("Sponsor:{cats}")),
+        }
+    }
+}
+
+/// Filename template presets (or custom `yt-dlp -o` stem) for downloaded files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilenameTemplate {
+    #[default]
+    Title,
+    UploaderTitle,
+    DateTitle,
+    Custom(String),
+}
+
+impl FilenameTemplate {
+    pub fn cycle_next(&self) -> Self {
+        match self {
+            Self::Title => Self::UploaderTitle,
+            Self::UploaderTitle => Self::DateTitle,
+            Self::DateTitle | Self::Custom(_) => Self::Title,
+        }
+    }
+
+    pub fn from_cli_arg(value: &str) -> Self {
+        let trimmed = value.trim();
+        match trimmed.to_ascii_lowercase().as_str() {
+            "" | "title" | "default" => Self::Title,
+            "uploader" | "uploader-title" | "uploader_title" | "channel" => Self::UploaderTitle,
+            "date" | "date-title" | "date_title" => Self::DateTitle,
+            _ => Self::Custom(trimmed.to_string()),
+        }
+    }
+
+    pub fn ytdlp_template(&self, is_playlist: bool) -> String {
+        match self {
+            Self::Title => {
+                if is_playlist {
+                    "%(title).50s-%(playlist_index)s.%(ext)s".to_string()
+                } else {
+                    "%(title).60s.%(ext)s".to_string()
+                }
+            }
+            Self::UploaderTitle => {
+                if is_playlist {
+                    "%(playlist_index)02d - %(uploader).30s - %(title).45s.%(ext)s".to_string()
+                } else {
+                    "%(uploader).30s - %(title).50s.%(ext)s".to_string()
+                }
+            }
+            Self::DateTitle => {
+                if is_playlist {
+                    "%(playlist_index)02d - %(upload_date>%Y-%m-%d)s - %(title).45s.%(ext)s"
+                        .to_string()
+                } else {
+                    "%(upload_date>%Y-%m-%d)s - %(title).50s.%(ext)s".to_string()
+                }
+            }
+            Self::Custom(tpl) => {
+                if tpl.contains("%(ext)") {
+                    tpl.clone()
+                } else {
+                    format!("{tpl}.%(ext)s")
+                }
+            }
+        }
+    }
+
+    pub fn pill_label(&self) -> Cow<'static, str> {
+        match self {
+            Self::Title => Cow::Borrowed("Name:title"),
+            Self::UploaderTitle => Cow::Borrowed("Name:uploader"),
+            Self::DateTitle => Cow::Borrowed("Name:date"),
+            Self::Custom(_) => Cow::Borrowed("Name:custom"),
+        }
+    }
+}
+
+/// Sanitizes a playlist or batch title into a safe single directory component across OSes.
+pub fn sanitize_folder_name(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let forbidden = matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            || ch.is_control();
+        cleaned.push(if forbidden { '_' } else { ch });
+    }
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "Playlist".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
 fn format_timestamp(total_secs: u64) -> String {
     let h = total_secs / 3600;
     let m = (total_secs % 3600) / 60;
@@ -295,5 +472,66 @@ mod tests {
         assert!(parse_time_range("1:2:3-1:2:4").is_ok());
         assert!(parse_time_range("1:2:3-4").is_err());
         assert!(parse_time_range("1:2:3:4-5").is_err());
+    }
+
+    #[test]
+    fn cycles_and_maps_container_modes() {
+        let mut mode = ContainerMode::Mp4;
+        assert_eq!(mode.display_label(), "MP4");
+        assert_eq!(mode.ytdlp_merge_format(), Some("mp4"));
+        mode = mode.cycle_next();
+        assert_eq!(mode, ContainerMode::Mkv);
+        assert_eq!(mode.ytdlp_merge_format(), Some("mkv"));
+        mode = mode.cycle_next();
+        assert_eq!(mode, ContainerMode::Best);
+        assert_eq!(mode.ytdlp_merge_format(), None);
+        assert_eq!(mode.cycle_next(), ContainerMode::Mp4);
+    }
+
+    #[test]
+    fn cycles_and_parses_sponsorblock_modes() {
+        let mut mode = SponsorBlockMode::Off;
+        assert_eq!(mode.ytdlp_categories(), None);
+        mode = mode.cycle_next();
+        assert_eq!(mode, SponsorBlockMode::Sponsors);
+        assert_eq!(mode.ytdlp_categories(), Some("sponsor"));
+        mode = mode.cycle_next();
+        assert_eq!(mode, SponsorBlockMode::All);
+        assert_eq!(mode.ytdlp_categories(), Some("all"));
+        assert_eq!(mode.cycle_next(), SponsorBlockMode::Off);
+
+        assert_eq!(SponsorBlockMode::from_cli_arg(None), SponsorBlockMode::Sponsors);
+        assert_eq!(
+            SponsorBlockMode::from_cli_arg(Some("sponsor,intro")),
+            SponsorBlockMode::Custom("sponsor,intro".into())
+        );
+        assert_eq!(
+            SponsorBlockMode::from_cli_arg(Some("off")),
+            SponsorBlockMode::Off
+        );
+    }
+
+    #[test]
+    fn cycles_filename_templates_and_sanitizes_folders() {
+        let mut tpl = FilenameTemplate::Title;
+        assert_eq!(tpl.ytdlp_template(false), "%(title).60s.%(ext)s");
+        assert_eq!(
+            tpl.ytdlp_template(true),
+            "%(title).50s-%(playlist_index)s.%(ext)s"
+        );
+        tpl = tpl.cycle_next();
+        assert_eq!(tpl, FilenameTemplate::UploaderTitle);
+        assert_eq!(tpl.pill_label(), "Name:uploader");
+        tpl = tpl.cycle_next();
+        assert_eq!(tpl, FilenameTemplate::DateTitle);
+        assert_eq!(tpl.pill_label(), "Name:date");
+        assert_eq!(tpl.cycle_next(), FilenameTemplate::Title);
+
+        assert_eq!(
+            FilenameTemplate::from_cli_arg("%(id)s - %(title)s").ytdlp_template(false),
+            "%(id)s - %(title)s.%(ext)s"
+        );
+        assert_eq!(sanitize_folder_name("  My: Bad/Playlist? "), "My_ Bad_Playlist_");
+        assert_eq!(sanitize_folder_name("..."), "Playlist");
     }
 }

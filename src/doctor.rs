@@ -60,7 +60,11 @@ pub async fn run(persisted: &PersistedState, effective_out_dir: &Path) -> i32 {
     println!(
         "  output dir   : {} ({})",
         effective_out_dir.display(),
-        if out_writable { "writable" } else { "not writable" }
+        if out_writable {
+            "writable"
+        } else {
+            "not writable"
+        }
     );
     if !out_writable {
         issues += 1;

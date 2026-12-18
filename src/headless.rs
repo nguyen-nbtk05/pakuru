@@ -18,11 +18,7 @@ use crate::engine::ytdlp::{
 
 /// Executes scriptable non-TUI mode (`--best`, `--mp3`, `--m4a`, `--flac`, or `--wav`).
 /// Status/progress go to `stderr`; completed filepaths go to `stdout` (one per line).
-pub async fn run(
-    cli: &Cli,
-    persisted: &PersistedState,
-    default_dir: PathBuf,
-) -> Result<()> {
+pub async fn run(cli: &Cli, persisted: &PersistedState, default_dir: PathBuf) -> Result<()> {
     let urls = cli.collect_urls()?;
     if urls.is_empty() {
         return Err(anyhow!(

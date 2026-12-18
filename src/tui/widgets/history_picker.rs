@@ -163,7 +163,14 @@ impl HistoryPickerState {
                 "No matching history items."
             };
             let clipped = truncate(empty_msg, inner.width as usize);
-            write_str(buf, inner.x, list_y, inner.right(), &clipped, theme.secondary_style());
+            write_str(
+                buf,
+                inner.x,
+                list_y,
+                inner.right(),
+                &clipped,
+                theme.secondary_style(),
+            );
             return;
         }
 

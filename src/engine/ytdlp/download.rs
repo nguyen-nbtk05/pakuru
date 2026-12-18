@@ -100,7 +100,10 @@ pub fn build_download_args(opts: &DownloadOptions<'_>, output_template: &Path) -
         ]);
     }
 
-    if let Some(cats) = opts.sponsorblock.and_then(SponsorBlockMode::ytdlp_categories) {
+    if let Some(cats) = opts
+        .sponsorblock
+        .and_then(SponsorBlockMode::ytdlp_categories)
+    {
         args.push("--sponsorblock-remove".into());
         args.push(cats.into());
     }
@@ -464,7 +467,9 @@ mod tests {
     #[test]
     fn builds_download_args_with_cookies_subtitles_tags_container_and_section() {
         use crate::core::options::parse_time_range;
-        use crate::engine::ytdlp::choices::{best_video_choice, mp3_audio_choice, wav_audio_choice};
+        use crate::engine::ytdlp::choices::{
+            best_video_choice, mp3_audio_choice, wav_audio_choice,
+        };
 
         let video_choice = best_video_choice();
         let audio_choice = mp3_audio_choice(None);

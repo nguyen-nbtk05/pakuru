@@ -380,8 +380,8 @@ impl FilenameTemplate {
 pub fn sanitize_folder_name(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        let forbidden = matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-            || ch.is_control();
+        let forbidden =
+            matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control();
         cleaned.push(if forbidden { '_' } else { ch });
     }
     let trimmed = cleaned.trim().trim_matches('.').trim();
@@ -500,7 +500,10 @@ mod tests {
         assert_eq!(mode.ytdlp_categories(), Some("all"));
         assert_eq!(mode.cycle_next(), SponsorBlockMode::Off);
 
-        assert_eq!(SponsorBlockMode::from_cli_arg(None), SponsorBlockMode::Sponsors);
+        assert_eq!(
+            SponsorBlockMode::from_cli_arg(None),
+            SponsorBlockMode::Sponsors
+        );
         assert_eq!(
             SponsorBlockMode::from_cli_arg(Some("sponsor,intro")),
             SponsorBlockMode::Custom("sponsor,intro".into())
@@ -531,7 +534,10 @@ mod tests {
             FilenameTemplate::from_cli_arg("%(id)s - %(title)s").ytdlp_template(false),
             "%(id)s - %(title)s.%(ext)s"
         );
-        assert_eq!(sanitize_folder_name("  My: Bad/Playlist? "), "My_ Bad_Playlist_");
+        assert_eq!(
+            sanitize_folder_name("  My: Bad/Playlist? "),
+            "My_ Bad_Playlist_"
+        );
         assert_eq!(sanitize_folder_name("..."), "Playlist");
     }
 }

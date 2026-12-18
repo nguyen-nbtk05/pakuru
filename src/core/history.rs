@@ -132,7 +132,11 @@ pub fn load_history_entries_from(path: &Path) -> Vec<HistoryEntry> {
             RawHistoryItem::Entry(e) => e,
         };
         let url = entry.url.trim();
-        if url.is_empty() || entries.iter().any(|existing: &HistoryEntry| existing.url == url) {
+        if url.is_empty()
+            || entries
+                .iter()
+                .any(|existing: &HistoryEntry| existing.url == url)
+        {
             continue;
         }
         entries.push(HistoryEntry {
@@ -172,7 +176,9 @@ pub fn add_history_entry(
     let Some(path) = history_file_path() else {
         return vec![HistoryEntry {
             url: url.trim().to_string(),
-            title: title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            title: title
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             platform: platform
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
@@ -394,7 +400,13 @@ mod tests {
         assert!(load_history_entries_from(&file).is_empty());
 
         for i in 0..55 {
-            add_history_entry_at(&file, &format!("https://example.com/{i}"), None, None, i as u64);
+            add_history_entry_at(
+                &file,
+                &format!("https://example.com/{i}"),
+                None,
+                None,
+                i as u64,
+            );
         }
         let after_55 = load_history_entries_from(&file);
         assert_eq!(after_55.len(), 50);

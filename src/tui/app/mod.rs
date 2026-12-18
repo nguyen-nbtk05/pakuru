@@ -16,8 +16,8 @@ use crate::core::folder_picker::{NativeFolderOutcome, pick_folder_native};
 use crate::core::history::{
     HistoryEntry, add_history_entry, load_history_entries, remove_history_entry,
     save_container_preference, save_cookies_preference, save_embed_tags_preference,
-    save_filename_template_preference, save_out_dir_preference,
-    save_playlist_subfolder_preference, save_theme_preference,
+    save_filename_template_preference, save_out_dir_preference, save_playlist_subfolder_preference,
+    save_theme_preference,
 };
 use crate::core::opener::{open_file, open_folder_or_reveal};
 use crate::core::options::{
@@ -429,10 +429,7 @@ impl AppState {
             *warning = None;
         }
         let count = self.url_queue.len();
-        self.set_toast(
-            format!("Queued {count} link(s) — ↵ when ready"),
-            false,
-        );
+        self.set_toast(format!("Queued {count} link(s) — ↵ when ready"), false);
     }
 
     pub fn pop_last_queued_url(&mut self) -> bool {
@@ -476,7 +473,10 @@ impl AppState {
             *warning = None;
         }
         let count = self.url_queue.len();
-        self.set_toast(format!("Queued {count} link(s) — press ↵ to pick format"), false);
+        self.set_toast(
+            format!("Queued {count} link(s) — press ↵ to pick format"),
+            false,
+        );
         true
     }
 
@@ -1210,9 +1210,7 @@ impl AppState {
                                     .playlist_backup
                                     .as_ref()
                                     .map(|p| p.playlist.title.as_str())
-                                    .or_else(|| {
-                                        self.video_info.as_ref().map(|i| i.title.as_str())
-                                    });
+                                    .or_else(|| self.video_info.as_ref().map(|i| i.title.as_str()));
                                 let plat = self.platform.as_ref().map(|p| p.label.as_ref());
                                 add_history_entry(&self.url, title, plat);
                             }
@@ -2307,7 +2305,10 @@ mod tests {
             "https://youtu.be/first\n# note\nhttps://youtu.be/second\n".into(),
         ));
         assert_eq!(app.url_queue.len(), 2);
-        app.handle_terminal_event(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )));
         assert!(matches!(app.phase, Phase::Picking { .. }));
         assert_eq!(app.pending_queue.len(), 2);
 

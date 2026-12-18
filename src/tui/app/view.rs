@@ -144,8 +144,8 @@ impl AppState {
             self.phase,
             Phase::PlaylistPicking(_) | Phase::Picking { .. } | Phase::Downloading { .. }
         );
-        let history_modal_compact = matches!(self.phase, Phase::Input { .. })
-            && self.history_picker.is_some();
+        let history_modal_compact =
+            matches!(self.phase, Phase::Input { .. }) && self.history_picker.is_some();
         let (logo_w, logo_rows) = logo_dimensions(columns);
         let header_height = if compact_header {
             if ws.height >= 10 { 2 } else { 0 }

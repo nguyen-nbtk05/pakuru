@@ -134,10 +134,10 @@ pub fn render_shortcuts(
 
 const PILL_SEP: &str = "   ";
 
-fn wrap_pill_rows<'a>(
+fn wrap_pill_rows(
     max_width: u16,
-    pills: &'a [(String, String, bool, ClickAction)],
-) -> Vec<Vec<&'a (String, String, bool, ClickAction)>> {
+    pills: &[(String, String, bool, ClickAction)],
+) -> Vec<Vec<&(String, String, bool, ClickAction)>> {
     if max_width == 0 || pills.is_empty() {
         return Vec::new();
     }

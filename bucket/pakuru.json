@@ -6,11 +6,11 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.3.0/pakuru-v0.3.0-x86_64-pc-windows-msvc.zip",
-      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+      "hash": "78f1d6c44bb3ee732122ce9ad15513b7bcd93cf028949e58b5227ff62b42fae0"
     },
     "arm64": {
       "url": "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.3.0/pakuru-v0.3.0-aarch64-pc-windows-msvc.zip",
-      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+      "hash": "4f73e58271a2e219066ec4addb447c8d260e4ca6aa0d4b42c73bcc02aab001c4"
     }
   },
   "bin": "pakuru.exe",

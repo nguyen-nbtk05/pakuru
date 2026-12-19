@@ -11,30 +11,33 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::clipboard::write_clipboard;
+use crate::core::clipboard::{read_clipboard, write_clipboard};
 use crate::core::folder_picker::{NativeFolderOutcome, pick_folder_native};
 use crate::core::history::{
-    HistoryEntry, add_history_entry, load_history_entries, remove_history_entry,
-    save_container_preference, save_cookies_preference, save_embed_tags_preference,
-    save_filename_template_preference, save_out_dir_preference, save_playlist_subfolder_preference,
-    save_theme_preference,
+    HistoryEntry, add_history_entry, archive_file_path, downloaded_keys_set, load_history_entries,
+    remove_history_entry, save_container_preference, save_cookies_preference,
+    save_embed_tags_preference, save_filename_template_preference, save_out_dir_preference,
+    save_playlist_subfolder_preference, save_preset_preference, save_theme_preference,
 };
 use crate::core::opener::{open_file, open_folder_or_reveal};
 use crate::core::options::{
-    ContainerMode, CookieBrowser, FilenameTemplate, SponsorBlockMode, SubtitleMode, TimeRange,
-    parse_time_range,
+    ContainerMode, CookieBrowser, FilenameTemplate, PresetMode, SponsorBlockMode, SubtitleMode,
+    TimeRange, parse_time_range,
 };
 use crate::core::platforms::{
     Platform, detect_platform, is_hybrid_video_playlist_url, is_probably_url, strip_playlist_query,
 };
 use crate::core::theme::{Theme, ThemeMode};
 use crate::engine::ffmpeg::ensure_ffmpeg;
+use crate::engine::shrink::shrink_video_to_limit;
+use crate::engine::update::{UpdateOutcome, run_update_command};
 use crate::engine::ytdlp::{
-    DownloadChoice, DownloadEvent, DownloadOptions, DownloadProgress, PlaylistEntry, ProbeMode,
-    ProbeOutput, TempInfoJson, VideoInfo, YtDlpSource, build_choices, build_playlist_choices,
-    download, ensure_ytdlp, is_cancelled, probe,
+    ChoiceKind, DownloadChoice, DownloadEvent, DownloadOptions, DownloadProgress, PlaylistEntry,
+    ProbeMode, ProbeOutput, TempInfoJson, VideoChapter, VideoInfo, YtDlpSource, build_choices,
+    build_playlist_choices, download, ensure_ytdlp, is_cancelled, probe,
 };
 use crate::tui::hit_map::{ClickAction, HitMap};
+use crate::tui::widgets::chapter_picker::ChapterPickerState;
 use crate::tui::widgets::folder_picker::{FolderActivation, FolderInputMode, FolderPickerState};
 use crate::tui::widgets::history_picker::HistoryPickerState;
 use crate::tui::widgets::logo::LogoAnimator;
@@ -65,6 +68,9 @@ pub struct TuiLaunchConfig {
     pub initial_playlist_subfolder: bool,
     pub initial_filename_template: FilenameTemplate,
     pub initial_sponsorblock: SponsorBlockMode,
+    pub initial_preset: PresetMode,
+    pub initial_force_ipv4: bool,
+    pub initial_use_archive: bool,
     pub out_dir: PathBuf,
     pub out_dir_overridden: bool,
     pub force_no_playlist: bool,
@@ -78,6 +84,15 @@ pub struct TuiLaunchConfig {
 pub struct TuiOutcome {
     pub filepaths: Vec<PathBuf>,
     pub available_update: Option<String>,
+}
+
+/// Metadata recorded when a batch item fails so the user can retry only failed entries.
+#[derive(Debug, Clone)]
+pub struct FailedBatchItem {
+    pub url: String,
+    pub title: String,
+    pub playlist_item: Option<usize>,
+    pub error: String,
 }
 
 /// Asynchronous notifications sent from background probe/download tasks to the TUI loop.
@@ -113,7 +128,17 @@ pub enum AppEvent {
     DownloadFinished {
         run_id: u64,
         result: Result<Vec<PathBuf>, String>,
+        failed: Vec<FailedBatchItem>,
     },
+    ShrinkFinished {
+        run_id: u64,
+        target_mb: u64,
+        result: Result<PathBuf, String>,
+    },
+    YtDlpUpdated {
+        result: Result<String, String>,
+    },
+    ClipboardPolled(String),
     Toast {
         message: String,
         is_error: bool,
@@ -168,10 +193,25 @@ pub struct AppState {
     pub embed_tags: bool,
     pub playlist_subfolder: bool,
     pub filename_template: FilenameTemplate,
+    pub preset: PresetMode,
+    pub force_ipv4: bool,
+    pub force_ipv4_next: bool,
+    pub skip_cookies_once: bool,
+    pub use_archive: bool,
+    pub watch_clipboard: bool,
+    pub last_watched_clip: Option<String>,
     pub clip_section: Option<TimeRange>,
     pub clip_editing: bool,
     pub clip_input: TextInputState,
     pub clip_error: Option<String>,
+    pub chapters: Vec<VideoChapter>,
+    pub selected_chapters: Vec<bool>,
+    pub split_selected_chapters: bool,
+    pub chapter_picker: Option<ChapterPickerState>,
+    pub failed_items: Vec<FailedBatchItem>,
+    pub last_choice: Option<DownloadChoice>,
+    pub shrinking_target_mb: Option<u64>,
+    pub updating_ytdlp: bool,
     pub url: String,
     pub url_input: TextInputState,
     pub url_queue: Vec<String>,
@@ -218,6 +258,7 @@ pub struct AppState {
     thumb_cancel: Option<CancellationToken>,
     thumb_task: Option<JoinHandle<()>>,
     folder_task: Option<JoinHandle<()>>,
+    watch_task: Option<JoinHandle<()>>,
     tx: mpsc::UnboundedSender<AppEvent>,
 }
 
@@ -252,10 +293,25 @@ impl AppState {
             embed_tags: config.initial_embed_tags,
             playlist_subfolder: config.initial_playlist_subfolder,
             filename_template: config.initial_filename_template,
+            preset: config.initial_preset,
+            force_ipv4: config.initial_force_ipv4,
+            force_ipv4_next: false,
+            skip_cookies_once: false,
+            use_archive: config.initial_use_archive,
+            watch_clipboard: false,
+            last_watched_clip: None,
             clip_section: config.initial_section,
             clip_editing: false,
             clip_input: TextInputState::new(Vec::new()),
             clip_error: None,
+            chapters: Vec::new(),
+            selected_chapters: Vec::new(),
+            split_selected_chapters: false,
+            chapter_picker: None,
+            failed_items: Vec::new(),
+            last_choice: None,
+            shrinking_target_mb: None,
+            updating_ytdlp: false,
             url: single_initial.clone().unwrap_or_default(),
             url_input: TextInputState::new(history),
             url_queue: Vec::new(),
@@ -311,6 +367,7 @@ impl AppState {
             thumb_cancel: None,
             thumb_task: None,
             folder_task: None,
+            watch_task: None,
             tx,
         };
 
@@ -350,38 +407,307 @@ impl AppState {
 
     pub fn cycle_subtitles(&mut self) {
         self.subtitles = self.subtitles.cycle_next();
+        self.preset = PresetMode::Custom;
+        if self.persist_prefs {
+            save_preset_preference(self.preset);
+        }
     }
 
     pub fn cycle_container(&mut self) {
         self.container = self.container.cycle_next();
+        self.preset = PresetMode::Custom;
         if self.persist_prefs {
             save_container_preference(self.container);
+            save_preset_preference(self.preset);
         }
     }
 
     pub fn cycle_sponsorblock(&mut self) {
         self.sponsorblock = self.sponsorblock.cycle_next();
+        self.preset = PresetMode::Custom;
+        if self.persist_prefs {
+            save_preset_preference(self.preset);
+        }
     }
 
     pub fn toggle_embed_tags(&mut self) {
         self.embed_tags = !self.embed_tags;
+        self.preset = PresetMode::Custom;
         if self.persist_prefs {
             save_embed_tags_preference(self.embed_tags);
+            save_preset_preference(self.preset);
         }
     }
 
     pub fn toggle_playlist_subfolder(&mut self) {
         self.playlist_subfolder = !self.playlist_subfolder;
+        self.preset = PresetMode::Custom;
         if self.persist_prefs {
             save_playlist_subfolder_preference(self.playlist_subfolder);
+            save_preset_preference(self.preset);
         }
     }
 
     pub fn cycle_filename_template(&mut self) {
         self.filename_template = self.filename_template.cycle_next();
+        self.preset = PresetMode::Custom;
         if self.persist_prefs {
             save_filename_template_preference(&self.filename_template);
+            save_preset_preference(self.preset);
         }
+    }
+
+    pub fn cycle_preset(&mut self) {
+        self.preset = self.preset.cycle_next();
+        if let Some(cfg) = self.preset.config() {
+            self.container = cfg.container;
+            self.subtitles = cfg.subtitles;
+            self.sponsorblock = cfg.sponsorblock;
+            self.embed_tags = cfg.embed_tags;
+            self.playlist_subfolder = cfg.playlist_subfolder;
+            self.filename_template = cfg.filename_template;
+            if cfg.prefer_flac
+                && let Some(flac_idx) = self
+                    .choices
+                    .iter()
+                    .position(|c| c.kind == ChoiceKind::Audio && c.primary.contains("FLAC"))
+                && let Phase::Picking { ref mut highlight } = self.phase
+            {
+                *highlight = flac_idx;
+            }
+            if self.persist_prefs {
+                save_container_preference(self.container);
+                save_embed_tags_preference(self.embed_tags);
+                save_playlist_subfolder_preference(self.playlist_subfolder);
+                save_filename_template_preference(&self.filename_template);
+            }
+        }
+        if self.persist_prefs {
+            save_preset_preference(self.preset);
+        }
+    }
+
+    pub fn open_chapter_picker(&mut self) {
+        if self.chapters.len() < 2
+            || !self.pending_entries.is_empty()
+            || !self.pending_queue.is_empty()
+        {
+            return;
+        }
+        self.cancel_folder_picker();
+        self.clip_editing = false;
+        self.chapter_picker = Some(ChapterPickerState::new(
+            self.chapters.clone(),
+            self.selected_chapters.clone(),
+        ));
+    }
+
+    pub fn close_chapter_picker(&mut self) {
+        self.chapter_picker = None;
+    }
+
+    pub fn confirm_chapter_picker(&mut self) {
+        let Some(picker) = self.chapter_picker.take() else {
+            return;
+        };
+        if picker.selected_count() == 0 {
+            self.split_selected_chapters = false;
+            self.selected_chapters = vec![true; self.chapters.len()];
+            self.set_toast("No chapters selected — kept full video", false);
+            return;
+        }
+        self.selected_chapters = picker.selected;
+        self.split_selected_chapters = true;
+        let count = self.selected_chapters.iter().filter(|&&s| s).count();
+        self.set_toast(format!("Selected {count} chapter(s) to split"), false);
+    }
+
+    pub fn selected_chapter_count(&self) -> usize {
+        self.selected_chapters.iter().filter(|&&s| s).count()
+    }
+
+    pub fn toggle_watch_clipboard(&mut self) {
+        if self.watch_clipboard {
+            self.stop_watch_clipboard();
+            self.set_toast("Clipboard watch: off", false);
+            return;
+        }
+        self.watch_clipboard = true;
+        self.last_watched_clip = None;
+        let tx = self.tx.clone();
+        let interval = if cfg!(target_os = "windows") {
+            Duration::from_millis(1800)
+        } else {
+            Duration::from_millis(900)
+        };
+        self.watch_task = Some(tokio::spawn(async move {
+            loop {
+                let text = read_clipboard().await;
+                if tx.send(AppEvent::ClipboardPolled(text)).is_err() {
+                    break;
+                }
+                tokio::time::sleep(interval).await;
+            }
+        }));
+        self.set_toast("Watching clipboard — copy links to queue", false);
+    }
+
+    pub fn stop_watch_clipboard(&mut self) {
+        self.watch_clipboard = false;
+        self.last_watched_clip = None;
+        if let Some(handle) = self.watch_task.take() {
+            handle.abort();
+        }
+    }
+
+    pub fn ingest_watched_clipboard(&mut self, text: &str) {
+        if !self.watch_clipboard || !matches!(self.phase, Phase::Input { .. }) {
+            return;
+        }
+        let normalized = text.trim().to_string();
+        if self.last_watched_clip.is_none() {
+            // Seed with whatever was already in clipboard when Watch turned on.
+            self.last_watched_clip = Some(normalized);
+            return;
+        }
+        if self.last_watched_clip.as_deref() == Some(normalized.as_str()) {
+            return;
+        }
+        self.last_watched_clip = Some(normalized.clone());
+        let mut added = 0usize;
+        for line in normalized.lines() {
+            let trimmed = line.trim();
+            if is_probably_url(trimmed) && !self.url_queue.iter().any(|u| u == trimmed) {
+                self.url_queue.push(trimmed.to_string());
+                added += 1;
+            }
+        }
+        if added > 0 {
+            let total = self.url_queue.len();
+            self.set_toast(format!("+{added} queued from clipboard ({total} total)"), false);
+        }
+    }
+
+    pub fn retry_with_ipv4(&mut self) {
+        let target = self.url.clone();
+        if target.is_empty() {
+            self.reset_to_input();
+            return;
+        }
+        self.force_ipv4_next = true;
+        self.start_probe(target, None);
+    }
+
+    pub fn retry_without_cookies(&mut self) {
+        let target = self.url.clone();
+        if target.is_empty() {
+            self.reset_to_input();
+            return;
+        }
+        self.skip_cookies_once = true;
+        self.start_probe(target, None);
+    }
+
+    pub fn trigger_ytdlp_update(&mut self) {
+        if self.updating_ytdlp {
+            return;
+        }
+        self.updating_ytdlp = true;
+        self.set_toast("Updating yt-dlp…", false);
+        let tx = self.tx.clone();
+        let cancel = CancellationToken::new();
+        tokio::spawn(async move {
+            let result = match run_update_command(&cancel).await {
+                Ok(UpdateOutcome::Updated { after, .. }) => {
+                    Ok(format!("Updated yt-dlp to {}", after.unwrap_or_default()))
+                }
+                Ok(UpdateOutcome::InstalledFresh { version, .. }) => {
+                    Ok(format!("Installed yt-dlp {}", version.unwrap_or_default()))
+                }
+                Ok(UpdateOutcome::SystemManaged { .. }) => {
+                    Ok("System yt-dlp detected — update via package manager".to_string())
+                }
+                Err(err) => Err(err.to_string()),
+            };
+            let _ = tx.send(AppEvent::YtDlpUpdated { result });
+        });
+    }
+
+    pub fn retry_failed_batch(&mut self) {
+        let failed = std::mem::take(&mut self.failed_items);
+        if failed.is_empty() {
+            return;
+        }
+        let Some(choice) = self.last_choice.clone() else {
+            return;
+        };
+        if failed.iter().any(|f| f.playlist_item.is_some()) {
+            self.pending_entries = failed
+                .into_iter()
+                .enumerate()
+                .map(|(i, f)| PlaylistEntry {
+                    index: i + 1,
+                    title: f.title,
+                    duration: None,
+                    uploader: None,
+                    target_url: f.url,
+                    playlist_item: f.playlist_item,
+                })
+                .collect();
+            self.pending_queue.clear();
+        } else {
+            self.pending_queue = failed.into_iter().map(|f| f.url).collect();
+            self.pending_entries.clear();
+        }
+        self.choices = vec![choice];
+        self.start_download(0);
+    }
+
+    pub fn start_shrink(&mut self, target_mb: u64) {
+        if self.shrinking_target_mb.is_some() {
+            return;
+        }
+        let Phase::Done { ref filepaths } = self.phase else {
+            return;
+        };
+        if filepaths.len() != 1 {
+            return;
+        }
+        let input = filepaths[0].clone();
+        self.shrinking_target_mb = Some(target_mb);
+        self.set_toast(format!("Shrinking to {target_mb} MB…"), false);
+        self.cancel_background();
+        let run_id = self.active_run_id;
+        let cancel = CancellationToken::new();
+        self.active_cancel = Some(cancel.clone());
+        let tx = self.tx.clone();
+        self.active_task = Some(tokio::spawn(async move {
+            let ffmpeg = match ensure_ffmpeg(|_| {}, &cancel).await {
+                Ok(loc) => loc,
+                Err(err) if is_cancelled(&err) => return,
+                Err(err) => {
+                    let _ = tx.send(AppEvent::ShrinkFinished {
+                        run_id,
+                        target_mb,
+                        result: Err(err.to_string()),
+                    });
+                    return;
+                }
+            };
+            let ffmpeg_bin = ffmpeg
+                .as_deref()
+                .unwrap_or_else(|| std::path::Path::new("ffmpeg"));
+            let result = shrink_video_to_limit(ffmpeg_bin, &input, target_mb, &cancel)
+                .await
+                .map_err(|e| e.to_string());
+            if !cancel.is_cancelled() {
+                let _ = tx.send(AppEvent::ShrinkFinished {
+                    run_id,
+                    target_mb,
+                    result,
+                });
+            }
+        }));
     }
 
     pub fn open_history_picker(&mut self) {
@@ -514,6 +840,7 @@ impl AppState {
         }
         self.cancel_background();
         self.cancel_thumbnail();
+        self.stop_watch_clipboard();
         self.url = urls[0].clone();
         self.pending_queue = urls;
         self.pending_entries.clear();
@@ -521,6 +848,11 @@ impl AppState {
         self.video_info = None;
         self.info_json = None;
         self.platform = None;
+        self.chapters.clear();
+        self.selected_chapters.clear();
+        self.split_selected_chapters = false;
+        self.chapter_picker = None;
+        self.failed_items.clear();
         self.choices = build_playlist_choices();
         self.clip_editing = false;
         self.clip_error = None;
@@ -536,6 +868,7 @@ impl AppState {
             return;
         }
         self.cancel_folder_picker();
+        self.chapter_picker = None;
         self.clip_editing = true;
         self.clip_error = None;
         let current = self
@@ -917,6 +1250,7 @@ impl AppState {
     }
 
     pub async fn shutdown(&mut self) {
+        self.stop_watch_clipboard();
         self.cancel_background();
         self.cancel_thumbnail();
         self.cancel_folder_picker();
@@ -940,6 +1274,14 @@ impl AppState {
         self.pending_entries.clear();
         self.pending_queue.clear();
         self.choices.clear();
+        self.chapters.clear();
+        self.selected_chapters.clear();
+        self.split_selected_chapters = false;
+        self.chapter_picker = None;
+        self.failed_items.clear();
+        self.shrinking_target_mb = None;
+        self.force_ipv4_next = false;
+        self.skip_cookies_once = false;
         self.speed_samples.clear();
         self.peak_speed = 0.0;
         self.clip_editing = false;
@@ -975,6 +1317,7 @@ impl AppState {
     }
 
     pub fn start_probe(&mut self, target_url: String, override_mode: Option<ProbeMode>) {
+        self.stop_watch_clipboard();
         self.cancel_background();
         self.cancel_thumbnail();
         let run_id = self.active_run_id;
@@ -989,6 +1332,11 @@ impl AppState {
         self.pending_entries.clear();
         self.pending_queue.clear();
         self.choices.clear();
+        self.chapters.clear();
+        self.selected_chapters.clear();
+        self.split_selected_chapters = false;
+        self.chapter_picker = None;
+        self.failed_items.clear();
         self.clip_editing = false;
         self.clip_error = None;
         self.history_picker = None;
@@ -1003,7 +1351,10 @@ impl AppState {
             ProbeMode::Auto
         });
         let cached_ytdlp = self.ytdlp.clone();
-        let cookies_browser = self.cookies_browser;
+        let cookies_browser = (!self.skip_cookies_once)
+            .then_some(self.cookies_browser)
+            .flatten();
+        let force_ipv4 = self.force_ipv4 || self.force_ipv4_next;
         let tx = self.tx.clone();
 
         self.active_task = Some(tokio::spawn(async move {
@@ -1044,9 +1395,16 @@ impl AppState {
                 status: "Fetching video info…".to_string(),
             });
 
-            let result = probe(ytdlp.path(), &target_url, mode, cookies_browser, &cancel)
-                .await
-                .map_err(|e| e.to_string());
+            let result = probe(
+                ytdlp.path(),
+                &target_url,
+                mode,
+                cookies_browser,
+                force_ipv4,
+                &cancel,
+            )
+            .await
+            .map_err(|e| e.to_string());
             if cancel.is_cancelled() {
                 return;
             }
@@ -1085,6 +1443,10 @@ impl AppState {
                     Ok(ProbeOutput::Single { info, info_json }) => {
                         let thumb_url = info.thumbnail.clone();
                         self.choices = build_choices(&info);
+                        self.chapters = info.chapters.clone();
+                        self.selected_chapters = vec![true; self.chapters.len()];
+                        self.split_selected_chapters = false;
+                        self.chapter_picker = None;
                         self.video_info = Some(info);
                         self.info_json = info_json.map(Arc::new);
                         self.pending_entries.clear();
@@ -1100,7 +1462,16 @@ impl AppState {
                     }
                     Ok(ProbeOutput::Playlist(playlist)) => {
                         let hybrid = !self.force_no_playlist && is_hybrid_video_playlist_url(&url);
-                        let picker = PlaylistPickerState::new(playlist, hybrid);
+                        let done_keys = downloaded_keys_set(&self.history_entries);
+                        let picker =
+                            PlaylistPickerState::new_with_downloaded(playlist, hybrid, &done_keys);
+                        let done_count = picker.downloaded_count();
+                        if done_count > 0 && done_count < picker.playlist.entries.len() {
+                            self.set_toast(
+                                format!("{done_count} already downloaded — auto-skipped"),
+                                false,
+                            );
+                        }
                         self.hovered_action = None;
                         self.list_entered_at = Instant::now();
                         self.phase = Phase::PlaylistPicking(picker);
@@ -1191,11 +1562,16 @@ impl AppState {
                     self.peak_speed = 0.0;
                 }
             }
-            AppEvent::DownloadFinished { run_id, result } => {
+            AppEvent::DownloadFinished {
+                run_id,
+                result,
+                failed,
+            } => {
                 if run_id != self.active_run_id {
                     return;
                 }
                 self.hovered_action = None;
+                self.failed_items = failed;
                 match result {
                     Ok(filepaths) => {
                         self.outcome.filepaths = filepaths.clone();
@@ -1228,6 +1604,45 @@ impl AppState {
                         self.phase = Phase::Error { message };
                     }
                 }
+            }
+            AppEvent::ShrinkFinished {
+                run_id,
+                target_mb,
+                result,
+            } => {
+                if run_id != self.active_run_id {
+                    return;
+                }
+                self.shrinking_target_mb = None;
+                match result {
+                    Ok(out_path) => {
+                        let size_note = std::fs::metadata(&out_path)
+                            .map(|m| crate::core::format::format_bytes(m.len() as f64))
+                            .unwrap_or_else(|_| format!("{target_mb} MB"));
+                        let name = out_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("shrunk.mp4");
+                        self.set_toast(format!("Saved {name} ({size_note})"), false);
+                        if !self.outcome.filepaths.contains(&out_path) {
+                            self.outcome.filepaths.push(out_path);
+                        }
+                    }
+                    Err(err) => {
+                        self.set_toast(err, true);
+                        self.trigger_error_flash();
+                    }
+                }
+            }
+            AppEvent::YtDlpUpdated { result } => {
+                self.updating_ytdlp = false;
+                match result {
+                    Ok(msg) => self.set_toast(msg, false),
+                    Err(err) => self.set_toast(format!("yt-dlp update failed: {err}"), true),
+                }
+            }
+            AppEvent::ClipboardPolled(text) => {
+                self.ingest_watched_clipboard(&text);
             }
             AppEvent::Toast { message, is_error } => {
                 self.set_toast(message, is_error);
@@ -1304,11 +1719,16 @@ impl AppState {
         };
 
         self.cancel_background();
+        self.stop_watch_clipboard();
         let run_id = self.active_run_id;
         let cancel = CancellationToken::new();
         self.active_cancel = Some(cancel.clone());
         self.clip_editing = false;
         self.clip_error = None;
+        self.chapter_picker = None;
+        self.failed_items.clear();
+        self.last_choice = Some(choice.clone());
+        self.shrinking_target_mb = None;
         self.hovered_action = None;
         self.displayed_progress = 0.0;
         self.speed_samples.clear();
@@ -1317,11 +1737,28 @@ impl AppState {
 
         let is_playlist_batch = !self.pending_entries.is_empty();
         let is_queue_batch = !self.pending_queue.is_empty();
-        let is_batch = is_playlist_batch || is_queue_batch;
+        let selected_chapter_jobs: Vec<(usize, VideoChapter)> = if !is_playlist_batch
+            && !is_queue_batch
+            && self.split_selected_chapters
+            && !self.chapters.is_empty()
+        {
+            self.chapters
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| self.selected_chapters.get(*i).copied().unwrap_or(false))
+                .map(|(i, ch)| (i, ch.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let is_chapter_batch = !selected_chapter_jobs.is_empty();
+        let is_batch = is_playlist_batch || is_queue_batch || is_chapter_batch;
         let total = if is_playlist_batch {
             self.pending_entries.len()
         } else if is_queue_batch {
             self.pending_queue.len()
+        } else if is_chapter_batch {
+            selected_chapter_jobs.len()
         } else {
             1
         };
@@ -1333,6 +1770,8 @@ impl AppState {
                 detect_platform(&self.pending_queue[0]).label,
                 self.pending_queue[0]
             )
+        } else if is_chapter_batch {
+            selected_chapter_jobs[0].1.title.clone()
         } else {
             self.video_info
                 .as_ref()
@@ -1357,7 +1796,11 @@ impl AppState {
         let info_json = self.info_json.clone();
         let entries = self.pending_entries.clone();
         let queue_urls = self.pending_queue.clone();
-        let cookies_browser = self.cookies_browser;
+        let cookies_browser = (!self.skip_cookies_once)
+            .then_some(self.cookies_browser)
+            .flatten();
+        let force_ipv4 = self.force_ipv4 || self.force_ipv4_next;
+        let archive_path = self.use_archive.then(archive_file_path).flatten();
         let subtitles = self.subtitles.clone();
         let container = self.container;
         let sponsorblock =
@@ -1371,6 +1814,11 @@ impl AppState {
                 .filter(|t| !t.trim().is_empty())
         } else if self.playlist_subfolder && is_queue_batch {
             Some("Batch".to_string())
+        } else if self.playlist_subfolder && is_chapter_batch {
+            self.video_info
+                .as_ref()
+                .map(|i| i.title.clone())
+                .filter(|t| !t.trim().is_empty())
         } else {
             None
         };
@@ -1398,6 +1846,7 @@ impl AppState {
                             let _ = tx.send(AppEvent::DownloadFinished {
                                 run_id,
                                 result: Err(err.to_string()),
+                                failed: Vec::new(),
                             });
                             return;
                         }
@@ -1421,24 +1870,38 @@ impl AppState {
                 Err(_) => None,
             };
 
-            if is_playlist_batch || is_queue_batch {
-                let items: Vec<(String, Option<usize>, String)> = if is_playlist_batch {
-                    entries
-                        .into_iter()
-                        .map(|e| (e.target_url, e.playlist_item, e.title))
-                        .collect()
-                } else {
-                    queue_urls
-                        .into_iter()
-                        .map(|u| {
-                            let label = format!("{} · {u}", detect_platform(&u).label);
-                            (u, None, label)
-                        })
-                        .collect()
-                };
+            if is_playlist_batch || is_queue_batch || is_chapter_batch {
+                let items: Vec<(String, Option<usize>, String, Option<TimeRange>, Option<String>)> =
+                    if is_playlist_batch {
+                        entries
+                            .into_iter()
+                            .map(|e| (e.target_url, e.playlist_item, e.title, None, None))
+                            .collect()
+                    } else if is_queue_batch {
+                        queue_urls
+                            .into_iter()
+                            .map(|u| {
+                                let label = format!("{} · {u}", detect_platform(&u).label);
+                                (u, None, label, None, None)
+                            })
+                            .collect()
+                    } else {
+                        selected_chapter_jobs
+                            .into_iter()
+                            .map(|(i, ch)| {
+                                let range = ch.to_time_range();
+                                let stem = format!("{:02} - {}", i + 1, ch.title);
+                                (url.clone(), None, ch.title, Some(range), Some(stem))
+                            })
+                            .collect()
+                    };
+
                 let mut saved = Vec::with_capacity(items.len());
+                let mut failed = Vec::new();
                 let total = items.len();
-                for (idx, (item_url, playlist_item, title)) in items.into_iter().enumerate() {
+                for (idx, (item_url, playlist_item, title, item_section, name_override)) in
+                    items.into_iter().enumerate()
+                {
                     if cancel.is_cancelled() {
                         return;
                     }
@@ -1446,7 +1909,7 @@ impl AppState {
                         run_id,
                         index: idx,
                         total,
-                        title,
+                        title: title.clone(),
                     });
                     let res = download(
                         DownloadOptions {
@@ -1459,12 +1922,16 @@ impl AppState {
                             out_dir: &out_dir,
                             cookies_browser,
                             subtitles: Some(&subtitles),
-                            section: None,
+                            section: item_section.as_ref(),
                             container,
                             sponsorblock: sponsorblock.as_ref(),
                             embed_tags,
                             subfolder: subfolder.as_deref(),
                             filename_template: Some(&filename_template),
+                            force_ipv4,
+                            download_archive: archive_path.as_deref(),
+                            split_chapters: false,
+                            output_name_override: name_override.as_deref(),
                         },
                         |ev| {
                             let _ = tx.send(AppEvent::DownloadProgress { run_id, event: ev });
@@ -1477,18 +1944,25 @@ impl AppState {
                         Ok(path) => saved.push(path),
                         Err(err) if is_cancelled(&err) => return,
                         Err(err) => {
-                            let _ = tx.send(AppEvent::DownloadFinished {
-                                run_id,
-                                result: Err(err.to_string()),
+                            failed.push(FailedBatchItem {
+                                url: item_url,
+                                title,
+                                playlist_item,
+                                error: err.to_string(),
                             });
-                            return;
                         }
                     }
                 }
                 if !cancel.is_cancelled() {
+                    let result = if saved.is_empty() && !failed.is_empty() {
+                        Err(failed[0].error.clone())
+                    } else {
+                        Ok(saved)
+                    };
                     let _ = tx.send(AppEvent::DownloadFinished {
                         run_id,
-                        result: Ok(saved),
+                        result,
+                        failed,
                     });
                 }
                 return;
@@ -1510,6 +1984,10 @@ impl AppState {
                 embed_tags,
                 subfolder: None,
                 filename_template: Some(&filename_template),
+                force_ipv4,
+                download_archive: archive_path.as_deref(),
+                split_chapters: false,
+                output_name_override: None,
             };
 
             let first_attempt = download(
@@ -1551,6 +2029,7 @@ impl AppState {
                 let _ = tx.send(AppEvent::DownloadFinished {
                     run_id,
                     result: final_res,
+                    failed: Vec::new(),
                 });
             }
         }));
@@ -1584,6 +2063,9 @@ mod tests {
                 initial_playlist_subfolder: false,
                 initial_filename_template: FilenameTemplate::Title,
                 initial_sponsorblock: SponsorBlockMode::Off,
+                initial_preset: PresetMode::Custom,
+                initial_force_ipv4: false,
+                initial_use_archive: false,
                 out_dir: PathBuf::from("/tmp/pakuru-test"),
                 out_dir_overridden: false,
                 force_no_playlist: false,
@@ -1664,6 +2146,7 @@ mod tests {
             thumbnail: None,
             view_count: None,
             upload_date: None,
+            chapters: Vec::new(),
             formats: Some(vec![RawFormat {
                 format_id: "137".into(),
                 ext: Some("mp4".into()),
@@ -1847,6 +2330,7 @@ mod tests {
             thumbnail: None,
             view_count: None,
             upload_date: None,
+            chapters: Vec::new(),
             formats: Some(vec![
                 RawFormat {
                     format_id: "137".into(),
@@ -2014,6 +2498,7 @@ mod tests {
             thumbnail: Some("https://img.example.com/thumb.jpg".into()),
             view_count: Some(12_450),
             upload_date: Some("20261216".into()),
+            chapters: Vec::new(),
             formats: Some(vec![RawFormat {
                 format_id: "hls-2176".into(),
                 ext: Some("mp4".into()),
@@ -2129,6 +2614,7 @@ mod tests {
             thumbnail: None,
             view_count: None,
             upload_date: None,
+            chapters: Vec::new(),
             formats: None,
         };
         app.choices = build_choices(&info);
@@ -2237,6 +2723,7 @@ mod tests {
             thumbnail: None,
             view_count: Some(50_000),
             upload_date: Some("20261217".into()),
+            chapters: Vec::new(),
             formats: None,
         };
         app.choices = build_choices(&info);
@@ -2366,5 +2853,72 @@ mod tests {
         app.handle_terminal_event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
         assert!(app.history_picker.is_none());
         assert_eq!(app.url_input.value(), "https://x.com/two");
+    }
+
+    #[test]
+    fn watch_clipboard_seeds_then_queues_new_unique_urls() {
+        let (mut app, _rx) = make_app();
+        app.watch_clipboard = true;
+        app.ingest_watched_clipboard("https://youtu.be/stale");
+        assert!(app.url_queue.is_empty());
+
+        app.ingest_watched_clipboard("https://youtu.be/new1\nhttps://x.com/user/status/2");
+        assert_eq!(app.url_queue.len(), 2);
+
+        app.ingest_watched_clipboard("https://youtu.be/new1");
+        assert_eq!(app.url_queue.len(), 2);
+    }
+
+    #[test]
+    fn presets_chapters_and_smart_error_recovery_render_cleanly() {
+        let (mut app, _rx) = make_app();
+        app.chapters = vec![
+            VideoChapter {
+                title: "Opening".into(),
+                start_time: 0.0,
+                end_time: 30.0,
+            },
+            VideoChapter {
+                title: "Demo".into(),
+                start_time: 30.0,
+                end_time: 90.0,
+            },
+        ];
+        app.selected_chapters = vec![true, true];
+        app.choices = build_playlist_choices();
+        app.phase = Phase::Picking { highlight: 0 };
+
+        let pick_text = buf_text(&render_at(&mut app, 120, 34));
+        assert!(pick_text.contains("[f] Custom"));
+        assert!(pick_text.contains("[h] Chapters (2)"));
+
+        // Cycling Preset -> Quick -> Music selects FLAC cleanly.
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('f'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(app.preset, PresetMode::Quick);
+        app.handle_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('f'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(app.preset, PresetMode::Music);
+        assert!(matches!(
+            app.phase,
+            Phase::Picking { highlight } if app.choices[highlight].primary.contains("FLAC")
+        ));
+
+        app.open_chapter_picker();
+        let ch_text = buf_text(&render_at(&mut app, 100, 30));
+        assert!(ch_text.contains("Chapters (2/2)"));
+        assert!(ch_text.contains("Opening"));
+        app.confirm_chapter_picker();
+        assert!(app.split_selected_chapters);
+
+        app.phase = Phase::Error {
+            message: "ConnectionResetError(104, 'Connection reset by peer')".into(),
+        };
+        let err_text = buf_text(&render_at(&mut app, 100, 30));
+        assert!(err_text.contains("Retry IPv4"));
     }
 }

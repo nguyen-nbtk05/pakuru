@@ -6,7 +6,7 @@ use clap::Parser;
 
 use crate::core::history::PersistedState;
 use crate::core::options::{
-    ContainerMode, CookieBrowser, FilenameTemplate, SponsorBlockMode, SubtitleMode,
+    ContainerMode, CookieBrowser, FilenameTemplate, PresetMode, SponsorBlockMode, SubtitleMode,
 };
 use crate::core::theme::ThemeMode;
 
@@ -23,6 +23,10 @@ pub struct ResolvedLaunchPrefs {
     pub filename_template: FilenameTemplate,
     pub subs: SubtitleMode,
     pub sponsorblock: SponsorBlockMode,
+    pub preset: PresetMode,
+    pub force_ipv4: bool,
+    pub use_archive: bool,
+    pub split_chapters: bool,
 }
 
 /// Command-line interface for `pakuru`.
@@ -31,8 +35,8 @@ pub struct ResolvedLaunchPrefs {
     name = "pakuru",
     version,
     disable_version_flag = true,
-    about = "Pakuru any video · Paste · Pakuru · Done!",
-    after_help = "Powered by yt-dlp — YouTube, X, Instagram, Threads, TikTok & 1800+ sites."
+    about = "Grab any video or audio · No ads · No bloat",
+    after_help = "Powered by yt-dlp — supports YouTube, X, Instagram, TikTok, and 1,800+ sites."
 )]
 pub struct Cli {
     /// One or more video or playlist URLs
@@ -131,6 +135,22 @@ pub struct Cli {
     #[arg(long, conflicts_with = "playlist")]
     pub no_playlist: bool,
 
+    /// Apply a saved option preset (quick, music, archive, or custom)
+    #[arg(long, value_enum)]
+    pub preset: Option<PresetMode>,
+
+    /// Track downloaded IDs in ~/.config/pakuru/archive.txt to skip duplicates
+    #[arg(long)]
+    pub archive: bool,
+
+    /// Split downloaded media into separate files by embedded chapters
+    #[arg(long = "split-chapters")]
+    pub split_chapters: bool,
+
+    /// Force connections over IPv4 (helps on broken IPv6 or reset connections)
+    #[arg(short = '4', long = "force-ipv4")]
+    pub force_ipv4: bool,
+
     /// Update pakuru and the bundled yt-dlp binary
     #[arg(long)]
     pub update: bool,
@@ -170,10 +190,15 @@ impl Cli {
         persisted: &PersistedState,
         default_dir: PathBuf,
     ) -> ResolvedLaunchPrefs {
+        let preset = self.preset.or(persisted.preset).unwrap_or_default();
+        let preset_cfg = self.preset.and_then(PresetMode::config);
+
         let embed_tags = if self.no_tags {
             false
         } else if self.tags {
             true
+        } else if let Some(ref cfg) = preset_cfg {
+            cfg.embed_tags
         } else {
             persisted.embed_tags.unwrap_or(true)
         };
@@ -181,6 +206,8 @@ impl Cli {
             true
         } else if self.no_playlist_dir {
             false
+        } else if let Some(ref cfg) = preset_cfg {
+            cfg.playlist_subfolder
         } else {
             persisted.playlist_subfolder.unwrap_or(false)
         };
@@ -188,17 +215,25 @@ impl Cli {
             .output_template
             .as_deref()
             .map(FilenameTemplate::from_cli_arg)
+            .or_else(|| preset_cfg.as_ref().map(|c| c.filename_template.clone()))
             .or_else(|| persisted.filename_template.clone())
             .unwrap_or_default();
         let subs = self
             .subs
             .as_deref()
             .map(|s| SubtitleMode::from_cli_arg(Some(s)))
+            .or_else(|| preset_cfg.as_ref().map(|c| c.subtitles.clone()))
             .unwrap_or_default();
         let sponsorblock = self
             .sponsorblock
             .as_deref()
             .map(|s| SponsorBlockMode::from_cli_arg(Some(s)))
+            .or_else(|| preset_cfg.as_ref().map(|c| c.sponsorblock.clone()))
+            .unwrap_or_default();
+        let container = self
+            .container
+            .or_else(|| preset_cfg.as_ref().map(|c| c.container))
+            .or(persisted.container)
             .unwrap_or_default();
 
         ResolvedLaunchPrefs {
@@ -211,11 +246,15 @@ impl Cli {
                 .or_else(|| persisted.default_out_dir.clone())
                 .unwrap_or(default_dir),
             embed_tags,
-            container: self.container.or(persisted.container).unwrap_or_default(),
+            container,
             playlist_subfolder,
             filename_template,
             subs,
             sponsorblock,
+            preset,
+            force_ipv4: self.force_ipv4,
+            use_archive: self.archive,
+            split_chapters: self.split_chapters,
         }
     }
 }
@@ -383,6 +422,25 @@ mod tests {
         let doctor = Cli::try_parse_from(["pakuru", "--doctor"]).unwrap();
         assert!(doctor.doctor);
         assert!(!doctor.is_headless());
+
+        let v4_cli = Cli::try_parse_from([
+            "pakuru",
+            "--preset",
+            "archive",
+            "--archive",
+            "--split-chapters",
+            "-4",
+            "https://example.com/v",
+        ])
+        .unwrap();
+        let prefs = v4_cli.resolve_prefs(&PersistedState::default(), PathBuf::from("/tmp"));
+        assert_eq!(prefs.preset, PresetMode::Archive);
+        assert_eq!(prefs.container, ContainerMode::Mkv);
+        assert_eq!(prefs.subs, SubtitleMode::ViEn);
+        assert!(prefs.playlist_subfolder);
+        assert!(prefs.use_archive);
+        assert!(prefs.split_chapters);
+        assert!(prefs.force_ipv4);
 
         let lines = parse_batch_url_lines(
             "# comment\n\nhttps://youtu.be/1\n  https://youtu.be/2  \nhttps://youtu.be/1\n",

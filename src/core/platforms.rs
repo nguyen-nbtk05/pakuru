@@ -115,6 +115,47 @@ pub fn strip_playlist_query(raw_url: &str) -> String {
     parsed.into()
 }
 
+/// Computes a stable dedup key for comparing playlist entries against history records.
+pub fn extract_canonical_media_key(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let Ok(mut parsed) = Url::parse(trimmed) else {
+        return trimmed.trim_end_matches('/').to_ascii_lowercase();
+    };
+    let host = parsed
+        .host_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let is_yt = host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "youtu.be"
+        || host.ends_with(".youtu.be");
+    if is_yt {
+        if (host == "youtu.be" || host.ends_with(".youtu.be"))
+            && let Some(id) = parsed.path().strip_prefix('/').filter(|s| !s.is_empty())
+        {
+            let clean_id = id.split('/').next().unwrap_or(id);
+            return format!("yt:{clean_id}");
+        }
+        if let Some((_, v)) = parsed.query_pairs().find(|(k, v)| k == "v" && !v.is_empty()) {
+            return format!("yt:{v}");
+        }
+        if let Some(id) = parsed
+            .path()
+            .strip_prefix("/shorts/")
+            .filter(|s| !s.is_empty())
+        {
+            let clean_id = id.split('/').next().unwrap_or(id);
+            return format!("yt:{clean_id}");
+        }
+    }
+    parsed.set_fragment(None);
+    let mut normalized = parsed.to_string();
+    while normalized.ends_with('/') {
+        normalized.pop();
+    }
+    normalized
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +229,26 @@ mod tests {
         assert_eq!(
             strip_playlist_query("https://youtu.be/abc123?list=PLxyz"),
             "https://youtu.be/abc123"
+        );
+    }
+
+    #[test]
+    fn extracts_canonical_keys_for_youtube_and_generic_urls() {
+        assert_eq!(
+            extract_canonical_media_key("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1"),
+            "yt:dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            extract_canonical_media_key("https://youtu.be/dQw4w9WgXcQ?t=10"),
+            "yt:dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            extract_canonical_media_key("https://youtube.com/shorts/abc123/"),
+            "yt:abc123"
+        );
+        assert_eq!(
+            extract_canonical_media_key("https://x.com/user/status/99/#top"),
+            "https://x.com/user/status/99"
         );
     }
 }

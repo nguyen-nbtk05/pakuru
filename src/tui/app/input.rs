@@ -90,6 +90,14 @@ impl AppState {
             }
             return;
         }
+        if alt
+            && matches!(key.code, KeyCode::Char('w') | KeyCode::Char('W'))
+            && matches!(self.phase, Phase::Input { .. })
+            && self.history_picker.is_none()
+        {
+            self.toggle_watch_clipboard();
+            return;
+        }
 
         if matches!(self.phase, Phase::Input { .. }) && self.history_picker.is_some() {
             match key.code {
@@ -162,6 +170,35 @@ impl AppState {
                     TextInputAction::Changed => self.clip_error = None,
                     TextInputAction::Tab | TextInputAction::Ignored => {}
                 },
+            }
+            return;
+        }
+
+        if matches!(self.phase, Phase::Picking { .. }) && self.chapter_picker.is_some() {
+            match key.code {
+                KeyCode::Esc => self.close_chapter_picker(),
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => {
+                    if let Some(ref mut cp) = self.chapter_picker {
+                        cp.move_up();
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => {
+                    if let Some(ref mut cp) = self.chapter_picker {
+                        cp.move_down();
+                    }
+                }
+                KeyCode::Char(' ') => {
+                    if let Some(ref mut cp) = self.chapter_picker {
+                        cp.toggle_current();
+                    }
+                }
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    if let Some(ref mut cp) = self.chapter_picker {
+                        cp.toggle_all();
+                    }
+                }
+                KeyCode::Enter => self.confirm_chapter_picker(),
+                _ => {}
             }
             return;
         }
@@ -306,6 +343,9 @@ impl AppState {
                 KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => picker.move_down(),
                 KeyCode::Char(' ') => picker.toggle_current(),
                 KeyCode::Char('a') | KeyCode::Char('A') => picker.toggle_all(),
+                KeyCode::Char('u') | KeyCode::Char('U') if picker.downloaded_count() > 0 => {
+                    picker.skip_downloaded();
+                }
                 KeyCode::Char('s') | KeyCode::Char('S') if picker.hybrid_single_available => {
                     self.switch_hybrid_to_single_video();
                 }
@@ -326,9 +366,17 @@ impl AppState {
                             self.reset_to_input();
                         }
                     }
+                    KeyCode::Char('f') | KeyCode::Char('F') => self.cycle_preset(),
                     KeyCode::Char('c') | KeyCode::Char('C') => self.cycle_container(),
                     KeyCode::Char('s') | KeyCode::Char('S') => self.cycle_subtitles(),
                     KeyCode::Char('t') | KeyCode::Char('T') => self.open_clip_editor(),
+                    KeyCode::Char('h') | KeyCode::Char('H')
+                        if self.chapters.len() >= 2
+                            && self.pending_entries.is_empty()
+                            && self.pending_queue.is_empty() =>
+                    {
+                        self.open_chapter_picker();
+                    }
                     KeyCode::Char('b') | KeyCode::Char('B') => self.cycle_sponsorblock(),
                     KeyCode::Char('m') | KeyCode::Char('M') => self.toggle_embed_tags(),
                     KeyCode::Char('p') | KeyCode::Char('P')
@@ -361,12 +409,39 @@ impl AppState {
                 KeyCode::Char('o') | KeyCode::Char('O') => self.open_done_folder(),
                 KeyCode::Char('p') | KeyCode::Char('P') => self.play_done_file(),
                 KeyCode::Char('c') | KeyCode::Char('C') => self.copy_done_paths(),
+                KeyCode::Char('r') | KeyCode::Char('R') if !self.failed_items.is_empty() => {
+                    self.retry_failed_batch();
+                }
+                KeyCode::Char('z') | KeyCode::Char('Z') => self.start_shrink(10),
+                KeyCode::Char('x') | KeyCode::Char('X') => self.start_shrink(25),
                 KeyCode::Esc | KeyCode::Enter => self.reset_to_input(),
                 _ => {}
             },
-            Phase::Error { .. } => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
-                    self.reset_to_input();
+            Phase::Error { message } => {
+                let kind = crate::core::options::classify_ytdlp_error(message);
+                match key.code {
+                    KeyCode::Esc | KeyCode::Enter => self.reset_to_input(),
+                    KeyCode::Char('r') | KeyCode::Char('R') => {
+                        if kind == crate::core::options::ErrorKind::NetworkReset {
+                            self.retry_with_ipv4();
+                        } else {
+                            let target = self.url.clone();
+                            if !target.is_empty() {
+                                self.start_probe(target, None);
+                            } else {
+                                self.reset_to_input();
+                            }
+                        }
+                    }
+                    KeyCode::Char('x') | KeyCode::Char('X') if self.cookies_browser.is_some() => {
+                        self.retry_without_cookies();
+                    }
+                    KeyCode::Char('u') | KeyCode::Char('U')
+                        if kind == crate::core::options::ErrorKind::OutdatedExtractor =>
+                    {
+                        self.trigger_ytdlp_update();
+                    }
+                    _ => {}
                 }
             }
         }
@@ -479,6 +554,11 @@ impl AppState {
                     self.clear_url_queue();
                 }
             }
+            ClickAction::ToggleWatchClipboard => {
+                if matches!(self.phase, Phase::Input { .. }) {
+                    self.toggle_watch_clipboard();
+                }
+            }
             ClickAction::OpenHistory => {
                 if matches!(self.phase, Phase::Input { .. }) {
                     if self.history_picker.is_some() {
@@ -505,6 +585,7 @@ impl AppState {
                 if matches!(self.phase, Phase::Picking { .. })
                     && !self.clip_editing
                     && self.folder_picker.is_none()
+                    && self.chapter_picker.is_none()
                 {
                     self.start_download(idx);
                 }
@@ -517,6 +598,31 @@ impl AppState {
             ClickAction::PlaylistSelectAll => {
                 if let Phase::PlaylistPicking(ref mut picker) = self.phase {
                     picker.toggle_all();
+                }
+            }
+            ClickAction::PlaylistSkipDownloaded => {
+                if let Phase::PlaylistPicking(ref mut picker) = self.phase {
+                    picker.skip_downloaded();
+                }
+            }
+            ClickAction::OpenChapterPicker => {
+                if matches!(self.phase, Phase::Picking { .. }) {
+                    self.open_chapter_picker();
+                }
+            }
+            ClickAction::ToggleChapterItem(idx) => {
+                if let Some(ref mut cp) = self.chapter_picker {
+                    cp.toggle_index(idx);
+                }
+            }
+            ClickAction::ChapterSelectAll => {
+                if let Some(ref mut cp) = self.chapter_picker {
+                    cp.toggle_all();
+                }
+            }
+            ClickAction::CyclePreset => {
+                if matches!(self.phase, Phase::Picking { .. }) {
+                    self.cycle_preset();
                 }
             }
             ClickAction::PlaylistSingleVideo => {
@@ -616,6 +722,11 @@ impl AppState {
             ClickAction::OpenFolder => self.open_done_folder(),
             ClickAction::PlayFile => self.play_done_file(),
             ClickAction::CopyPath => self.copy_done_paths(),
+            ClickAction::ShrinkVideo(mb) => self.start_shrink(mb),
+            ClickAction::RetryFailed => self.retry_failed_batch(),
+            ClickAction::RetryIpv4 => self.retry_with_ipv4(),
+            ClickAction::RetryWithoutCookies => self.retry_without_cookies(),
+            ClickAction::UpdateYtDlp => self.trigger_ytdlp_update(),
             ClickAction::Confirm => match self.phase {
                 Phase::Input { .. } => {
                     if let Some(url) = self
@@ -633,6 +744,8 @@ impl AppState {
                 Phase::Picking { highlight } => {
                     if self.clip_editing {
                         self.commit_clip_editor();
+                    } else if self.chapter_picker.is_some() {
+                        self.confirm_chapter_picker();
                     } else if let Some(ref fp) = self.folder_picker {
                         if fp.input_mode != FolderInputMode::Browse {
                             self.commit_folder_picker_inline();
@@ -652,6 +765,8 @@ impl AppState {
                 Phase::Picking { .. } => {
                     if self.clip_editing {
                         self.cancel_clip_editor();
+                    } else if self.chapter_picker.is_some() {
+                        self.close_chapter_picker();
                     } else if self.folder_picker.is_some() {
                         let inline = self
                             .folder_picker

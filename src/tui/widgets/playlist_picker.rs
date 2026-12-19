@@ -1,8 +1,11 @@
+use std::collections::HashSet;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
 use crate::core::format::{format_duration, truncate};
+use crate::core::platforms::extract_canonical_media_key;
 use crate::core::theme::Theme;
 use crate::engine::ytdlp::PlaylistInfo;
 use crate::tui::hit_map::{ClickAction, HitMap};
@@ -13,6 +16,7 @@ use crate::tui::widgets::panel::{Panel, render_scrollbar, write_str};
 pub struct PlaylistPickerState {
     pub playlist: PlaylistInfo,
     pub selected: Vec<bool>,
+    pub already_downloaded: Vec<bool>,
     pub cursor: usize,
     pub scroll: usize,
     pub hybrid_single_available: bool,
@@ -20,16 +24,51 @@ pub struct PlaylistPickerState {
 }
 
 impl PlaylistPickerState {
+    #[cfg(test)]
     pub fn new(playlist: PlaylistInfo, hybrid_single_available: bool) -> Self {
+        Self::new_with_downloaded(playlist, hybrid_single_available, &HashSet::new())
+    }
+
+    pub fn new_with_downloaded(
+        playlist: PlaylistInfo,
+        hybrid_single_available: bool,
+        downloaded_keys: &HashSet<String>,
+    ) -> Self {
         let len = playlist.entries.len();
+        let already_downloaded: Vec<bool> = playlist
+            .entries
+            .iter()
+            .map(|entry| downloaded_keys.contains(&extract_canonical_media_key(&entry.target_url)))
+            .collect();
+        let done_count = already_downloaded.iter().filter(|&&d| d).count();
+        // Auto-uncheck already downloaded entries when at least one new entry remains.
+        let selected = if done_count > 0 && done_count < len {
+            already_downloaded.iter().map(|&done| !done).collect()
+        } else {
+            vec![true; len]
+        };
         Self {
             playlist,
-            selected: vec![true; len],
+            selected,
+            already_downloaded,
             cursor: 0,
             scroll: 0,
             hybrid_single_available,
             warning: None,
         }
+    }
+
+    pub fn downloaded_count(&self) -> usize {
+        self.already_downloaded.iter().filter(|&&d| d).count()
+    }
+
+    pub fn skip_downloaded(&mut self) {
+        for (slot, &done) in self.selected.iter_mut().zip(&self.already_downloaded) {
+            if done {
+                *slot = false;
+            }
+        }
+        self.warning = None;
     }
 
     pub fn selected_count(&self) -> usize {
@@ -135,6 +174,16 @@ impl PlaylistPickerState {
             let arrow = if focused { "❯ " } else { "  " };
             let box_str = if checked { "[✓] " } else { "[ ] " };
             let num_str = format!("{:>2}. ", entry_idx + 1);
+            let done_tag = if self
+                .already_downloaded
+                .get(entry_idx)
+                .copied()
+                .unwrap_or(false)
+            {
+                "✓ "
+            } else {
+                ""
+            };
             let dur = entry
                 .duration
                 .map(format_duration)
@@ -142,7 +191,7 @@ impl PlaylistPickerState {
                 .map(|d| format!(" {d}"))
                 .unwrap_or_default();
 
-            let prefix_w = arrow.width() + box_str.width() + num_str.width();
+            let prefix_w = arrow.width() + box_str.width() + num_str.width() + done_tag.width();
             let dur_w = dur.width();
             let title_budget = (inner.width as usize).saturating_sub(prefix_w + dur_w);
             let title_str = truncate(&entry.title, title_budget);
@@ -189,6 +238,12 @@ impl PlaylistPickerState {
             x = write_str(buf, x, y, inner.right(), arrow, arrow_style);
             x = write_str(buf, x, y, inner.right(), box_str, check_style);
             x = write_str(buf, x, y, inner.right(), &num_str, meta_style);
+            if !done_tag.is_empty() {
+                let done_style = theme
+                    .success_style()
+                    .bg(row_style.bg.unwrap_or(theme.background));
+                x = write_str(buf, x, y, inner.right(), done_tag, done_style);
+            }
             write_str(
                 buf,
                 x,
@@ -263,5 +318,43 @@ mod tests {
             hit_map.hit_test(5, 1),
             Some(ClickAction::TogglePlaylistItem(0))
         );
+    }
+
+    #[test]
+    fn tags_and_auto_skips_already_downloaded_entries() {
+        let info = PlaylistInfo {
+            title: "Series".into(),
+            uploader: None,
+            webpage_url: "https://youtube.com/playlist?list=PL2".into(),
+            entries: vec![
+                PlaylistEntry {
+                    index: 1,
+                    title: "Ep 1".into(),
+                    duration: Some(60.0),
+                    uploader: None,
+                    target_url: "https://www.youtube.com/watch?v=done1&list=PL2".into(),
+                    playlist_item: None,
+                },
+                PlaylistEntry {
+                    index: 2,
+                    title: "Ep 2".into(),
+                    duration: Some(60.0),
+                    uploader: None,
+                    target_url: "https://www.youtube.com/watch?v=new2&list=PL2".into(),
+                    playlist_item: None,
+                },
+            ],
+        };
+        let mut keys = HashSet::new();
+        keys.insert("yt:done1".to_string());
+        let mut picker = PlaylistPickerState::new_with_downloaded(info, false, &keys);
+        assert_eq!(picker.downloaded_count(), 1);
+        assert_eq!(picker.already_downloaded, vec![true, false]);
+        assert_eq!(picker.selected, vec![false, true]);
+
+        picker.toggle_all();
+        assert_eq!(picker.selected, vec![true, true]);
+        picker.skip_downloaded();
+        assert_eq!(picker.selected, vec![false, true]);
     }
 }

@@ -1,11 +1,12 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::options::{ContainerMode, CookieBrowser, FilenameTemplate};
-use crate::core::platforms::detect_platform;
+use crate::core::options::{ContainerMode, CookieBrowser, FilenameTemplate, PresetMode};
+use crate::core::platforms::{detect_platform, extract_canonical_media_key};
 use crate::core::theme::ThemeMode;
 
 const HISTORY_LIMIT: usize = 50;
@@ -35,6 +36,8 @@ pub struct PersistedState {
     pub playlist_subfolder: Option<bool>,
     #[serde(default)]
     pub filename_template: Option<FilenameTemplate>,
+    #[serde(default)]
+    pub preset: Option<PresetMode>,
 }
 
 /// Rich URL history entry (backward-compatible when reading legacy string-array `history.json`).
@@ -105,6 +108,17 @@ pub fn history_file_path() -> Option<PathBuf> {
 
 pub fn state_file_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("state.json"))
+}
+
+pub fn archive_file_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("archive.txt"))
+}
+
+pub fn downloaded_keys_set(entries: &[HistoryEntry]) -> HashSet<String> {
+    entries
+        .iter()
+        .map(|entry| extract_canonical_media_key(&entry.url))
+        .collect()
 }
 
 pub fn load_history_entries() -> Vec<HistoryEntry> {
@@ -350,6 +364,16 @@ pub fn save_filename_template_preference_at(path: &Path, template: &FilenameTemp
     update_state_at(path, |s| s.filename_template = Some(template.clone()));
 }
 
+pub fn save_preset_preference(preset: PresetMode) {
+    if let Some(path) = state_file_path() {
+        save_preset_preference_at(&path, preset);
+    }
+}
+
+pub fn save_preset_preference_at(path: &Path, preset: PresetMode) {
+    update_state_at(path, |s| s.preset = Some(preset));
+}
+
 pub fn save_pakuru_update_state(checked_unix: u64, latest_version: Option<String>) {
     if let Some(path) = state_file_path() {
         save_pakuru_update_state_at(&path, checked_unix, latest_version);
@@ -446,6 +470,7 @@ mod tests {
             container: Some(ContainerMode::Mkv),
             playlist_subfolder: Some(true),
             filename_template: Some(FilenameTemplate::UploaderTitle),
+            preset: Some(PresetMode::Archive),
         };
         save_state_to(&file, &state);
         assert_eq!(load_state_from(&file), state);
@@ -458,6 +483,7 @@ mod tests {
         save_container_preference_at(&file, ContainerMode::Best);
         save_playlist_subfolder_preference_at(&file, false);
         save_filename_template_preference_at(&file, &FilenameTemplate::DateTitle);
+        save_preset_preference_at(&file, PresetMode::Music);
         save_pakuru_update_state_at(&file, 1_700_010_000, Some("v0.3.0".to_string()));
         let updated = load_state_from(&file);
         assert_eq!(updated.last_ytdlp_update_check_unix, 1_700_000_000);
@@ -473,6 +499,7 @@ mod tests {
         assert_eq!(updated.container, Some(ContainerMode::Best));
         assert_eq!(updated.playlist_subfolder, Some(false));
         assert_eq!(updated.filename_template, Some(FilenameTemplate::DateTitle));
+        assert_eq!(updated.preset, Some(PresetMode::Music));
 
         let legacy = dir.join("legacy-state.json");
         fs::write(&legacy, "{\"last_ytdlp_update_check_unix\": 42}\n").unwrap();

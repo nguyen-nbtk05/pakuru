@@ -17,7 +17,9 @@ pub use choices::{
     flac_audio_choice, m4a_audio_choice, mp3_audio_choice, wav_audio_choice,
 };
 pub use download::{DownloadEvent, DownloadOptions, DownloadProgress, download, resolve_out_dir};
-pub use probe::{PlaylistEntry, PlaylistInfo, ProbeMode, ProbeOutput, VideoInfo, probe};
+pub use probe::{
+    PlaylistEntry, PlaylistInfo, ProbeMode, ProbeOutput, VideoChapter, VideoInfo, probe,
+};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 

@@ -356,6 +356,7 @@ mod tests {
             thumbnail: None,
             view_count: None,
             upload_date: None,
+            chapters: Vec::new(),
             formats: Some(vec![
                 RawFormat {
                     format_id: "140".into(),
@@ -426,6 +427,7 @@ mod tests {
             thumbnail: None,
             view_count: None,
             upload_date: None,
+            chapters: Vec::new(),
             formats: None,
         };
         let fallback = build_choices(&empty);
@@ -448,6 +450,7 @@ mod tests {
             thumbnail: None,
             view_count: None,
             upload_date: None,
+            chapters: Vec::new(),
             formats: Some(vec![RawFormat {
                 format_id: "hls-2176".into(),
                 ext: Some("mp4".into()),

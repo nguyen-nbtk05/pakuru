@@ -11,9 +11,12 @@ use crate::core::format::{
     format_bytes, format_count, format_duration, format_eta, format_speed, format_upload_date,
     shorten_path, truncate, wrap_text,
 };
-use crate::core::options::{ContainerMode, CookieBrowser, SponsorBlockMode};
+use crate::core::options::{
+    ContainerMode, CookieBrowser, ErrorKind, SponsorBlockMode, classify_ytdlp_error,
+};
 use crate::core::platforms::{detect_platform, is_probably_url};
 use crate::core::theme::Theme;
+use crate::engine::shrink::is_shrinkable_video;
 use crate::engine::ytdlp::{ChoiceKind, DownloadChoice, DownloadProgress};
 use crate::tui::hit_map::{ClickAction, HitMap};
 use crate::tui::widgets::chrome::{
@@ -35,8 +38,8 @@ use crate::tui::widgets::thumbnail::{ThumbnailState, render_thumbnail, render_th
 
 const PAKURU_BUTTON: &str = "Pakuru";
 const DONE_LABEL: &str = "↵ Pakuru another";
-const TAGLINE: &str = "Pakuru any video · Paste · Pakuru · Done!";
-const SUBTITLE: &str = "YouTube · X · Instagram · Threads · TikTok · And +1800 more";
+const TAGLINE: &str = "Grab any video or audio · No ads · No bloat";
+const SUBTITLE: &str = "Supports YouTube · X · Instagram · TikTok · and 1,800+ sites";
 const PLACEHOLDER: &str = "https://youtube.com/watch?v=…";
 
 #[derive(Debug, Clone, Copy)]
@@ -373,11 +376,12 @@ impl AppState {
                 }
                 let has_sub = warning.is_some()
                     || self.toast.is_some()
+                    || self.watch_clipboard
                     || !self.url_queue.is_empty()
                     || self.available_update.is_some()
                     || (self.clipboard_url.is_some() && self.url_input.is_empty())
-                    || (self.clipboard_url.is_some()
-                        && self.clipboard_url.as_deref() == Some(self.url_input.value().as_str()));
+                    || (self.clipboard_url.as_deref() == Some(self.url_input.value().as_str())
+                        && self.clipboard_url.is_some());
                 if has_sub { 4 } else { 3 }
             }
             Phase::Probing { .. } => 3,
@@ -390,6 +394,11 @@ impl AppState {
                 2 + panel_h + warn_h
             }
             Phase::Picking { highlight } => {
+                if let Some(ref cp) = self.chapter_picker {
+                    return (cp.chapters.len() as u16 + 2)
+                        .min(ws.height.saturating_sub(header_height + 2).max(5))
+                        .max(5);
+                }
                 if let Some(ref fp) = self.folder_picker {
                     let cw = content_width.min(ws.width);
                     let preset_rows = if cw >= 66 { 1 } else { 2 };
@@ -438,7 +447,8 @@ impl AppState {
                 let tip_h = error_tip(message, self.cookies_browser, toast, err_w)
                     .map(|(lines, _)| 1 + lines.len() as u16)
                     .unwrap_or(0);
-                err_lines + tip_h
+                let has_pills = !error_recovery_pills(message, self.cookies_browser).is_empty();
+                err_lines + tip_h + if has_pills { 2 } else { 0 }
             }
         }
     }
@@ -544,6 +554,11 @@ impl AppState {
                             )),
                             theme.accent_style(),
                         )
+                    } else if self.watch_clipboard {
+                        (
+                            Some("◉ Watching clipboard — copy links to queue".to_string()),
+                            theme.accent_style(),
+                        )
                     } else if self.clipboard_url.is_some() && self.url_input.is_empty() {
                         (
                             Some("Link in your clipboard — ⇥ to paste it".to_string()),
@@ -633,6 +648,19 @@ impl AppState {
                 let hl = *highlight;
                 let cw = content_width.min(area.width);
                 let cx = area.x + (area.width.saturating_sub(cw)) / 2;
+                if let Some(mut cp) = self.chapter_picker.take() {
+                    let mw = cw.min(82);
+                    let mx = area.x + (area.width.saturating_sub(mw)) / 2;
+                    cp.render(
+                        Rect::new(mx, area.y, mw, area.height),
+                        buf,
+                        self.hovered_action,
+                        theme,
+                        &mut self.hit_map,
+                    );
+                    self.chapter_picker = Some(cp);
+                    return;
+                }
                 if let Some(mut fp) = self.folder_picker.take() {
                     let render_opts = FolderPickerRenderOpts {
                         theme,
@@ -1058,13 +1086,17 @@ impl AppState {
                     );
                 }
 
-                // Quick actions row: [o] Open folder · ([p] Play) · [c] Copy path
+                // Quick actions row: [o] Open folder · ([p] Play) · [c] Copy · (shrink / retry)
                 let actions_y = area.y + 3;
                 if actions_y < area.bottom() {
+                    let shrink_path = (is_single && is_shrinkable_video(&filepaths[0]))
+                        .then_some(filepaths[0].as_path());
                     render_done_actions(
                         Rect::new(area.x, actions_y, area.width, 1),
                         buf,
                         is_single,
+                        shrink_path,
+                        self.failed_items.len(),
                         self.hovered_action,
                         theme,
                         &mut self.hit_map,
@@ -1116,17 +1148,32 @@ impl AppState {
                 }
 
                 let toast_y = area.y + 8;
-                if toast_y < area.bottom()
-                    && let Some((ref tmsg, is_err, _)) = self.toast
-                {
-                    let clipped = truncate(tmsg, area.width as usize);
-                    let tx = area.x + (area.width.saturating_sub(clipped.width() as u16)) / 2;
-                    let st = if is_err {
-                        theme.danger_style()
-                    } else {
-                        theme.success_style()
-                    };
-                    write_str(buf, tx, toast_y, area.right(), &clipped, st);
+                if toast_y < area.bottom() {
+                    if let Some((ref tmsg, is_err, _)) = self.toast {
+                        let clipped = truncate(tmsg, area.width as usize);
+                        let tx = area.x + (area.width.saturating_sub(clipped.width() as u16)) / 2;
+                        let st = if is_err {
+                            theme.danger_style()
+                        } else {
+                            theme.success_style()
+                        };
+                        write_str(buf, tx, toast_y, area.right(), &clipped, st);
+                    } else if !self.failed_items.is_empty() {
+                        let msg = format!(
+                            "✗ {} item(s) failed — press r to retry",
+                            self.failed_items.len()
+                        );
+                        let clipped = truncate(&msg, area.width as usize);
+                        let tx = area.x + (area.width.saturating_sub(clipped.width() as u16)) / 2;
+                        write_str(
+                            buf,
+                            tx,
+                            toast_y,
+                            area.right(),
+                            &clipped,
+                            theme.danger_style(),
+                        );
+                    }
                 }
             }
             Phase::Error { message } => {
@@ -1142,6 +1189,7 @@ impl AppState {
                     write_str(buf, lx, ly, area.right(), &line, theme.danger_style());
                 }
                 let toast = self.toast.as_ref().map(|(m, e, _)| (m.as_str(), *e));
+                let mut next_y = area.y + err_count + 1;
                 if let Some((tip_lines, tone)) =
                     error_tip(message, self.cookies_browser, toast, err_w)
                 {
@@ -1150,15 +1198,26 @@ impl AppState {
                         TipTone::Accent => theme.bold_accent_style(),
                         TipTone::Danger => theme.danger_style(),
                     };
-                    let tip_y0 = area.y + err_count + 1;
                     for (i, line) in tip_lines.into_iter().enumerate() {
-                        let ly = tip_y0 + i as u16;
+                        let ly = next_y + i as u16;
                         if ly >= area.bottom() {
                             break;
                         }
                         let lx = area.x + (area.width.saturating_sub(line.width() as u16)) / 2;
                         write_str(buf, lx, ly, area.right(), &line, style);
                     }
+                    next_y += 1;
+                }
+                let recovery_pills = error_recovery_pills(message, self.cookies_browser);
+                if !recovery_pills.is_empty() && next_y + 1 < area.bottom() {
+                    render_pill_row(
+                        Rect::new(area.x, next_y + 1, area.width, 1),
+                        buf,
+                        &recovery_pills,
+                        self.hovered_action,
+                        theme,
+                        &mut self.hit_map,
+                    );
                 }
             }
         }
@@ -1177,6 +1236,12 @@ impl AppState {
         let is_batch = !self.pending_entries.is_empty() || !self.pending_queue.is_empty();
 
         let mut pills: Vec<(String, String, bool, ClickAction)> = Vec::new();
+        pills.push((
+            "f".to_string(),
+            self.preset.pill_label().to_string(),
+            self.preset != crate::core::options::PresetMode::Custom,
+            ClickAction::CyclePreset,
+        ));
         if let Some(browser) = self.cookies_browser {
             pills.push((
                 "^b".to_string(),
@@ -1211,6 +1276,23 @@ impl AppState {
                 self.clip_section.is_some(),
                 ClickAction::EditClipSection,
             ));
+            if self.chapters.len() >= 2 {
+                let ch_label = if self.split_selected_chapters {
+                    format!(
+                        "Chapters ({}/{})",
+                        self.selected_chapter_count(),
+                        self.chapters.len()
+                    )
+                } else {
+                    format!("Chapters ({})", self.chapters.len())
+                };
+                pills.push((
+                    "h".to_string(),
+                    ch_label,
+                    self.split_selected_chapters,
+                    ClickAction::OpenChapterPicker,
+                ));
+            }
         }
         pills.push((
             "b".to_string(),
@@ -1540,6 +1622,15 @@ impl AppState {
                             label: "Queue",
                             action: Some(ClickAction::QueueUrl),
                         },
+                        ShortcutItem {
+                            key: "alt+w",
+                            label: if self.watch_clipboard {
+                                "Watch:on"
+                            } else {
+                                "Watch"
+                            },
+                            action: Some(ClickAction::ToggleWatchClipboard),
+                        },
                     ];
                     if !self.url_queue.is_empty() {
                         v.push(ShortcutItem {
@@ -1600,6 +1691,13 @@ impl AppState {
                         action: Some(ClickAction::PlaylistSelectAll),
                     },
                 ];
+                if picker.downloaded_count() > 0 {
+                    v.push(ShortcutItem {
+                        key: "u",
+                        label: "Skip done",
+                        action: Some(ClickAction::PlaylistSkipDownloaded),
+                    });
+                }
                 if picker.hybrid_single_available {
                     v.push(ShortcutItem {
                         key: "s",
@@ -1625,7 +1723,35 @@ impl AppState {
                 v
             }
             Phase::Picking { .. } => {
-                if let Some(ref fp) = self.folder_picker {
+                if self.chapter_picker.is_some() {
+                    vec![
+                        ShortcutItem {
+                            key: "↑↓",
+                            label: "Move",
+                            action: None,
+                        },
+                        ShortcutItem {
+                            key: "space",
+                            label: "Toggle",
+                            action: None,
+                        },
+                        ShortcutItem {
+                            key: "a",
+                            label: "All",
+                            action: Some(ClickAction::ChapterSelectAll),
+                        },
+                        ShortcutItem {
+                            key: "↵",
+                            label: "Use",
+                            action: Some(ClickAction::Confirm),
+                        },
+                        ShortcutItem {
+                            key: "esc",
+                            label: "Back",
+                            action: Some(ClickAction::BackOrCancel),
+                        },
+                    ]
+                } else if let Some(ref fp) = self.folder_picker {
                     if fp.input_mode != FolderInputMode::Browse {
                         vec![
                             ShortcutItem {
@@ -1734,10 +1860,13 @@ impl AppState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_done_actions(
     area: Rect,
     buf: &mut Buffer,
     is_single: bool,
+    shrink_path: Option<&std::path::Path>,
+    failed_count: usize,
     hovered: Option<ClickAction>,
     theme: Theme,
     hit_map: &mut HitMap,
@@ -1766,6 +1895,33 @@ fn render_done_actions(
         false,
         ClickAction::CopyPath,
     ));
+    if let Some(path) = shrink_path {
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if size > 10 * 1024 * 1024 {
+            pills.push((
+                "z".to_string(),
+                "10MB".to_string(),
+                false,
+                ClickAction::ShrinkVideo(10),
+            ));
+        }
+        if size > 25 * 1024 * 1024 {
+            pills.push((
+                "x".to_string(),
+                "25MB".to_string(),
+                false,
+                ClickAction::ShrinkVideo(25),
+            ));
+        }
+    }
+    if failed_count > 0 {
+        pills.push((
+            "r".to_string(),
+            format!("Retry ({failed_count})"),
+            true,
+            ClickAction::RetryFailed,
+        ));
+    }
     render_pill_row(area, buf, &pills, hovered, theme, hit_map);
 }
 
@@ -2095,6 +2251,41 @@ enum TipTone {
     Danger,
 }
 
+fn error_recovery_pills(
+    message: &str,
+    cookies_browser: Option<CookieBrowser>,
+) -> Vec<(String, String, bool, ClickAction)> {
+    let mut pills = Vec::new();
+    match classify_ytdlp_error(message) {
+        ErrorKind::NetworkReset => {
+            pills.push((
+                "r".to_string(),
+                "Retry IPv4".to_string(),
+                true,
+                ClickAction::RetryIpv4,
+            ));
+        }
+        ErrorKind::AuthRequired if cookies_browser.is_some() => {
+            pills.push((
+                "x".to_string(),
+                "Retry w/o login".to_string(),
+                false,
+                ClickAction::RetryWithoutCookies,
+            ));
+        }
+        ErrorKind::OutdatedExtractor => {
+            pills.push((
+                "u".to_string(),
+                "Update yt-dlp".to_string(),
+                true,
+                ClickAction::UpdateYtDlp,
+            ));
+        }
+        _ => {}
+    }
+    pills
+}
+
 fn error_tip(
     message: &str,
     cookies_browser: Option<CookieBrowser>,
@@ -2109,43 +2300,38 @@ fn error_tip(
         };
         return Some((wrap_text(tmsg, max_w), tone));
     }
-    if let Some(browser) = cookies_browser {
+    match classify_ytdlp_error(message) {
+        ErrorKind::CookieLocked => {
+            let tip = "Browser cookie DB is locked — close browser or press ^b for Firefox";
+            return Some((wrap_text(tip, max_w), TipTone::Secondary));
+        }
+        ErrorKind::NetworkReset => {
+            let tip = "Connection reset by peer — try IPv4 (-4) or a VPN/WARP if blocked";
+            return Some((wrap_text(tip, max_w), TipTone::Secondary));
+        }
+        ErrorKind::OutdatedExtractor => {
+            let tip = "Site extractor may be outdated — press u to update yt-dlp";
+            return Some((wrap_text(tip, max_w), TipTone::Secondary));
+        }
+        ErrorKind::AuthRequired => {
+            if let Some(browser) = cookies_browser {
+                let tip = format!(
+                    "Using {} login — press ^b to switch browser, or x to retry without it",
+                    browser.display_label()
+                );
+                return Some((wrap_text(&tip, max_w), TipTone::Secondary));
+            }
+            let tip =
+                "Need sign-in? Press ^b for browser login (private / 18+ / bot-checked links)";
+            return Some((wrap_text(tip, max_w), TipTone::Secondary));
+        }
+        ErrorKind::Unknown => {}
+    }
+    cookies_browser.map(|browser| {
         let tip = format!(
             "Using {} login — press ^b to switch browser or turn off",
             browser.display_label()
         );
-        return Some((wrap_text(&tip, max_w), TipTone::Secondary));
-    }
-    is_auth_related_error(message).then(|| {
-        let tip = "Need sign-in? Press ^b for browser login (private / 18+ / bot-checked links)";
-        (wrap_text(tip, max_w), TipTone::Secondary)
+        (wrap_text(&tip, max_w), TipTone::Secondary)
     })
-}
-
-fn is_auth_related_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    [
-        "sign in",
-        "signed in",
-        "signin",
-        "login",
-        "logged in",
-        "cookie",
-        "not a bot",
-        "age",
-        "18+",
-        "private",
-        "member",
-        "subscriber",
-        "confirm you",
-        "verify",
-        "restricted",
-        "unavailable",
-        "forbidden",
-        "authentication",
-        "401",
-        "403",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
 }

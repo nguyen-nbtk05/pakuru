@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cli::{Cli, ResolvedLaunchPrefs};
 use crate::core::format::{format_bytes, format_eta, format_speed, truncate};
-use crate::core::history::{PersistedState, add_history_entry};
+use crate::core::history::{PersistedState, add_history_entry, archive_file_path};
 use crate::core::options::{SponsorBlockMode, SubtitleMode, TimeRange, parse_time_range};
 use crate::core::platforms::{detect_platform, is_hybrid_video_playlist_url, is_probably_url};
 use crate::engine::ffmpeg::ensure_ffmpeg;
@@ -62,6 +62,7 @@ pub async fn run(cli: &Cli, persisted: &PersistedState, default_dir: PathBuf) ->
 
     let ytdlp = ensure_ytdlp(|msg| eprintln!("pakuru: {msg}"), &cancel).await?;
     let ffmpeg = ensure_ffmpeg(|msg| eprintln!("pakuru: {msg}"), &cancel).await?;
+    let archive_path = prefs.use_archive.then(archive_file_path).flatten();
     let is_tty_err = io::stderr().is_terminal();
     let total_urls = urls.len();
 
@@ -73,7 +74,15 @@ pub async fn run(cli: &Cli, persisted: &PersistedState, default_dir: PathBuf) ->
         };
         let probe_mode = resolve_headless_probe_mode(cli, raw_url);
         eprintln!("pakuru: {url_prefix}probing {raw_url}…");
-        let probed = probe(ytdlp.path(), raw_url, probe_mode, prefs.cookies, &cancel).await?;
+        let probed = probe(
+            ytdlp.path(),
+            raw_url,
+            probe_mode,
+            prefs.cookies,
+            prefs.force_ipv4,
+            &cancel,
+        )
+        .await?;
         let platform_label = detect_platform(raw_url).label.into_owned();
 
         match probed {
@@ -100,6 +109,7 @@ pub async fn run(cli: &Cli, persisted: &PersistedState, default_dir: PathBuf) ->
                         sponsorblock: sponsorblock.as_ref(),
                         section: section.as_ref(),
                         subfolder,
+                        archive_path: archive_path.as_deref(),
                         is_tty_err,
                     },
                     &cancel,
@@ -141,6 +151,7 @@ pub async fn run(cli: &Cli, persisted: &PersistedState, default_dir: PathBuf) ->
                             sponsorblock: sponsorblock.as_ref(),
                             section: section.as_ref(),
                             subfolder,
+                            archive_path: archive_path.as_deref(),
                             is_tty_err,
                         },
                         &cancel,
@@ -198,6 +209,7 @@ struct HeadlessDownloadTarget<'a> {
     sponsorblock: Option<&'a SponsorBlockMode>,
     section: Option<&'a TimeRange>,
     subfolder: Option<&'a str>,
+    archive_path: Option<&'a std::path::Path>,
     is_tty_err: bool,
 }
 
@@ -243,6 +255,10 @@ async fn download_one(
         embed_tags: target.prefs.embed_tags,
         subfolder: target.subfolder,
         filename_template: Some(&target.prefs.filename_template),
+        force_ipv4: target.prefs.force_ipv4,
+        download_archive: target.archive_path,
+        split_chapters: target.prefs.split_chapters,
+        output_name_override: None,
     };
 
     let attempt = download(first_opts.clone(), &mut progress_printer, cancel).await;

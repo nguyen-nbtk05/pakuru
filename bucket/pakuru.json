@@ -1,6 +1,6 @@
 {
   "version": "0.3.0",
-  "description": "Pakuru any video from YouTube, X, Instagram, Threads & 1800+ sites from your terminal.",
+  "description": "Grab any video or audio from YouTube, X, Instagram, TikTok, and 1,800+ sites from your terminal.",
   "homepage": "https://github.com/nguyen-nbtk05/pakuru",
   "license": "MIT",
   "architecture": {

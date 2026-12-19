@@ -48,6 +48,10 @@ pub struct DownloadOptions<'a> {
     pub embed_tags: bool,
     pub subfolder: Option<&'a str>,
     pub filename_template: Option<&'a FilenameTemplate>,
+    pub force_ipv4: bool,
+    pub download_archive: Option<&'a Path>,
+    pub split_chapters: bool,
+    pub output_name_override: Option<&'a str>,
 }
 
 pub fn resolve_out_dir(out_dir: &Path) -> Result<PathBuf> {
@@ -73,6 +77,19 @@ pub fn build_download_args(opts: &DownloadOptions<'_>, output_template: &Path) -
         args.push(item.to_string());
     } else {
         args.push("--no-playlist".into());
+    }
+
+    if opts.force_ipv4 {
+        args.push("--force-ipv4".into());
+    }
+
+    if let Some(archive_path) = opts.download_archive {
+        args.push("--download-archive".into());
+        args.push(archive_path.to_string_lossy().into_owned());
+    }
+
+    if opts.split_chapters {
+        args.push("--split-chapters".into());
     }
 
     if let Some(browser) = opts.cookies_browser {
@@ -157,12 +174,20 @@ where
     };
     tokio::fs::create_dir_all(&target_dir).await?;
 
-    let tpl = opts
-        .filename_template
-        .cloned()
-        .unwrap_or_default()
-        .ytdlp_template(opts.playlist_item.is_some());
-    let output_template = target_dir.join(tpl);
+    let output_template = if let Some(stem) = opts
+        .output_name_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        target_dir.join(format!("{}.%(ext)s", sanitize_folder_name(stem)))
+    } else {
+        let tpl = opts
+            .filename_template
+            .cloned()
+            .unwrap_or_default()
+            .ytdlp_template(opts.playlist_item.is_some());
+        target_dir.join(tpl)
+    };
     let args = build_download_args(&opts, &output_template);
 
     let mut command = Command::new(opts.ytdlp);
@@ -496,9 +521,20 @@ mod tests {
                 embed_tags: true,
                 subfolder: None,
                 filename_template: None,
+                force_ipv4: true,
+                download_archive: Some(Path::new("/tmp/archive.txt")),
+                split_chapters: true,
+                output_name_override: None,
             },
             tpl,
         );
+        assert!(video_args.iter().any(|a| a == "--force-ipv4"));
+        assert!(
+            video_args
+                .windows(2)
+                .any(|w| w == ["--download-archive", "/tmp/archive.txt"])
+        );
+        assert!(video_args.iter().any(|a| a == "--split-chapters"));
         assert!(
             video_args
                 .windows(2)
@@ -542,6 +578,10 @@ mod tests {
                 embed_tags: true,
                 subfolder: None,
                 filename_template: None,
+                force_ipv4: false,
+                download_archive: None,
+                split_chapters: false,
+                output_name_override: None,
             },
             tpl,
         );
@@ -567,6 +607,10 @@ mod tests {
                 embed_tags: true,
                 subfolder: None,
                 filename_template: None,
+                force_ipv4: false,
+                download_archive: None,
+                split_chapters: false,
+                output_name_override: None,
             },
             tpl,
         );

@@ -8,8 +8,30 @@ use tokio_util::sync::CancellationToken;
 
 use super::download::clean_ytdlp_error;
 use super::{CancelledError, TempInfoJson};
-use crate::core::options::CookieBrowser;
+use crate::core::options::{CookieBrowser, TimeRange, format_timestamp};
 use crate::core::platforms::is_probably_url;
+
+/// A single chapter marker reported by `yt-dlp -J`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct VideoChapter {
+    pub title: String,
+    pub start_time: f64,
+    pub end_time: f64,
+}
+
+impl VideoChapter {
+    pub fn display_range(&self) -> String {
+        let start = self.start_time.max(0.0).floor() as u64;
+        let end = self.end_time.max(start as f64 + 1.0).ceil() as u64;
+        format!("{}-{}", format_timestamp(start), format_timestamp(end))
+    }
+
+    pub fn to_time_range(&self) -> TimeRange {
+        let start = self.start_time.max(0.0).floor() as u64;
+        let end = self.end_time.max(start as f64 + 1.0).ceil() as u64;
+        TimeRange::from_seconds(start, end)
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct VideoInfo {
@@ -26,6 +48,8 @@ pub struct VideoInfo {
     #[serde(default)]
     pub upload_date: Option<String>,
     pub formats: Option<Vec<RawFormat>>,
+    #[serde(default)]
+    pub chapters: Vec<VideoChapter>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,6 +109,13 @@ pub enum ProbeMode {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawChapter {
+    title: Option<String>,
+    start_time: Option<f64>,
+    end_time: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawProbePayload {
     #[serde(rename = "_type")]
     kind: Option<String>,
@@ -99,6 +130,7 @@ struct RawProbePayload {
     view_count: Option<u64>,
     upload_date: Option<String>,
     formats: Option<Vec<RawFormat>>,
+    chapters: Option<Vec<RawChapter>>,
     #[serde(default)]
     entries: Vec<Option<RawPlaylistEntry>>,
 }
@@ -134,12 +166,16 @@ pub async fn probe(
     url: &str,
     mode: ProbeMode,
     cookies_browser: Option<CookieBrowser>,
+    force_ipv4: bool,
     cancel: &CancellationToken,
 ) -> Result<ProbeOutput> {
     let mut args = vec!["-J", "--no-warnings"];
     match mode {
         ProbeMode::Auto => args.push("--flat-playlist"),
         ProbeMode::Single => args.push("--no-playlist"),
+    }
+    if force_ipv4 {
+        args.push("--force-ipv4");
     }
     append_cookie_args(&mut args, cookies_browser);
     args.push(url);
@@ -156,6 +192,9 @@ pub async fn probe(
         }
         ParsedProbe::FlatSingle(entry_url) => {
             let mut single_args = vec!["-J", "--no-playlist", "--no-warnings"];
+            if force_ipv4 {
+                single_args.push("--force-ipv4");
+            }
             append_cookie_args(&mut single_args, cookies_browser);
             single_args.push(&entry_url);
             let single_stdout = run_ytdlp_json(ytdlp, &single_args, cancel).await?;
@@ -165,6 +204,33 @@ pub async fn probe(
         }
         ParsedProbe::Playlist(playlist) => Ok(ProbeOutput::Playlist(playlist)),
     }
+}
+
+fn normalize_chapters(raw: Option<Vec<RawChapter>>) -> Vec<VideoChapter> {
+    let Some(items) = raw else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, ch)| {
+            let start = ch.start_time?;
+            let end = ch.end_time?;
+            if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+                return None;
+            }
+            let title = ch
+                .title
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| format!("Chapter {}", idx + 1));
+            Some(VideoChapter {
+                title,
+                start_time: start,
+                end_time: end,
+            })
+        })
+        .collect()
 }
 
 fn append_cookie_args(args: &mut Vec<&str>, cookies_browser: Option<CookieBrowser>) {
@@ -209,6 +275,7 @@ fn parse_single_video_info(raw_json: &str) -> Result<VideoInfo> {
     let payload: RawProbePayload = serde_json::from_str(raw_json)
         .map_err(|_| anyhow!("Could not parse video info from yt-dlp."))?;
     let thumbnail = pick_best_thumbnail(payload.thumbnail, payload.thumbnails.as_deref());
+    let chapters = normalize_chapters(payload.chapters);
     Ok(VideoInfo {
         title: payload.title.unwrap_or_default(),
         uploader: payload.uploader.or(payload.channel),
@@ -219,6 +286,7 @@ fn parse_single_video_info(raw_json: &str) -> Result<VideoInfo> {
         view_count: payload.view_count,
         upload_date: payload.upload_date,
         formats: payload.formats,
+        chapters,
     })
 }
 
@@ -228,6 +296,7 @@ fn parse_probe_payload(raw_json: &str, original_url: &str) -> Result<ParsedProbe
 
     if payload.kind.as_deref() != Some("playlist") {
         let thumbnail = pick_best_thumbnail(payload.thumbnail, payload.thumbnails.as_deref());
+        let chapters = normalize_chapters(payload.chapters);
         return Ok(ParsedProbe::Single(VideoInfo {
             title: payload.title.unwrap_or_default(),
             uploader: payload.uploader.or(payload.channel),
@@ -238,6 +307,7 @@ fn parse_probe_payload(raw_json: &str, original_url: &str) -> Result<ParsedProbe
             view_count: payload.view_count,
             upload_date: payload.upload_date,
             formats: payload.formats,
+            chapters,
         }));
     }
 
@@ -285,6 +355,7 @@ fn parse_probe_payload(raw_json: &str, original_url: &str) -> Result<ParsedProbe
                 view_count: entry.view_count.or(payload.view_count),
                 upload_date: entry.upload_date.or(payload.upload_date),
                 formats: entry.formats,
+                chapters: Vec::new(),
             }));
         }
         let resolved = resolve_entry_target(&entry, &parent_url, original_url);
@@ -487,6 +558,11 @@ mod tests {
                 {"url": "https://img.example.com/good.jpg", "width": 480, "height": 270},
                 {"url": "https://img.example.com/unsupported.avif", "width": 480, "height": 270},
                 {"url": "https://img.example.com/huge.jpg", "width": 1920, "height": 1080}
+            ],
+            "chapters": [
+                {"title": "Intro", "start_time": 0.0, "end_time": 65.0},
+                {"title": "", "start_time": 65.0, "end_time": 120.0},
+                {"title": "Bad", "start_time": 120.0, "end_time": 100.0}
             ]
         }"#;
 
@@ -498,6 +574,10 @@ mod tests {
                 );
                 assert_eq!(info.view_count, Some(12_450));
                 assert_eq!(info.upload_date.as_deref(), Some("20261216"));
+                assert_eq!(info.chapters.len(), 2);
+                assert_eq!(info.chapters[0].title, "Intro");
+                assert_eq!(info.chapters[0].display_range(), "00:00-01:05");
+                assert_eq!(info.chapters[1].title, "Chapter 2");
             }
             other => panic!("expected single video, got {other:?}"),
         }

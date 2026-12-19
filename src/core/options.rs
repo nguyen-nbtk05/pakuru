@@ -124,6 +124,15 @@ pub struct TimeRange {
 }
 
 impl TimeRange {
+    pub fn from_seconds(start_secs: u64, end_secs: u64) -> Self {
+        Self {
+            start_secs: Some(start_secs),
+            end_secs: Some(end_secs),
+            start_display: Some(format_timestamp(start_secs)),
+            end_display: Some(format_timestamp(end_secs)),
+        }
+    }
+
     pub fn display_label(&self) -> String {
         format!(
             "{}-{}",
@@ -392,7 +401,167 @@ pub fn sanitize_folder_name(raw: &str) -> String {
     }
 }
 
-fn format_timestamp(total_secs: u64) -> String {
+/// One-key combination of download options (`Quick`, `Music`, `Archive`, or `Custom`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PresetMode {
+    #[default]
+    Custom,
+    Quick,
+    Music,
+    Archive,
+}
+
+/// Option values applied when selecting a named `PresetMode`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetConfig {
+    pub container: ContainerMode,
+    pub subtitles: SubtitleMode,
+    pub sponsorblock: SponsorBlockMode,
+    pub embed_tags: bool,
+    pub playlist_subfolder: bool,
+    pub filename_template: FilenameTemplate,
+    pub prefer_flac: bool,
+}
+
+impl PresetMode {
+    pub const fn cycle_next(self) -> Self {
+        match self {
+            Self::Custom => Self::Quick,
+            Self::Quick => Self::Music,
+            Self::Music => Self::Archive,
+            Self::Archive => Self::Custom,
+        }
+    }
+
+    pub const fn pill_label(self) -> &'static str {
+        match self {
+            Self::Custom => "Custom",
+            Self::Quick => "Quick",
+            Self::Music => "Music",
+            Self::Archive => "Archive",
+        }
+    }
+
+    pub fn config(self) -> Option<PresetConfig> {
+        match self {
+            Self::Custom => None,
+            Self::Quick => Some(PresetConfig {
+                container: ContainerMode::Mp4,
+                subtitles: SubtitleMode::Off,
+                sponsorblock: SponsorBlockMode::Sponsors,
+                embed_tags: true,
+                playlist_subfolder: false,
+                filename_template: FilenameTemplate::Title,
+                prefer_flac: false,
+            }),
+            Self::Music => Some(PresetConfig {
+                container: ContainerMode::Mp4,
+                subtitles: SubtitleMode::Off,
+                sponsorblock: SponsorBlockMode::Off,
+                embed_tags: true,
+                playlist_subfolder: true,
+                filename_template: FilenameTemplate::UploaderTitle,
+                prefer_flac: true,
+            }),
+            Self::Archive => Some(PresetConfig {
+                container: ContainerMode::Mkv,
+                subtitles: SubtitleMode::ViEn,
+                sponsorblock: SponsorBlockMode::Off,
+                embed_tags: true,
+                playlist_subfolder: true,
+                filename_template: FilenameTemplate::DateTitle,
+                prefer_flac: false,
+            }),
+        }
+    }
+}
+
+/// Broad classification of `yt-dlp` failures used to surface targeted one-key recovery actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    NetworkReset,
+    CookieLocked,
+    AuthRequired,
+    OutdatedExtractor,
+    Unknown,
+}
+
+pub fn classify_ytdlp_error(message: &str) -> ErrorKind {
+    let lower = message.to_ascii_lowercase();
+    if [
+        "could not copy",
+        "database is locked",
+        "dpapi",
+        "app-bound",
+        "failed to decrypt",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+        || (lower.contains("cookie") && lower.contains("permission denied"))
+    {
+        return ErrorKind::CookieLocked;
+    }
+    if [
+        "connection reset",
+        "connection aborted",
+        "connectionreseterror",
+        "transporterror",
+        "timed out",
+        "timeout",
+        "eof occurred",
+        "remote end closed",
+        "temporary failure",
+        "ssl:",
+        "errno 104",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return ErrorKind::NetworkReset;
+    }
+    if [
+        "sign in",
+        "signed in",
+        "signin",
+        "login",
+        "logged in",
+        "cookie",
+        "not a bot",
+        "age",
+        "18+",
+        "private",
+        "member",
+        "subscriber",
+        "confirm you",
+        "verify",
+        "restricted",
+        "unavailable",
+        "forbidden",
+        "authentication",
+        "401",
+        "403",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return ErrorKind::AuthRequired;
+    }
+    if [
+        "unable to extract",
+        "signature extraction",
+        "nsig extraction",
+        "please report this issue",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return ErrorKind::OutdatedExtractor;
+    }
+    ErrorKind::Unknown
+}
+
+pub fn format_timestamp(total_secs: u64) -> String {
     let h = total_secs / 3600;
     let m = (total_secs % 3600) / 60;
     let s = total_secs % 60;
@@ -539,5 +708,42 @@ mod tests {
             "My_ Bad_Playlist_"
         );
         assert_eq!(sanitize_folder_name("..."), "Playlist");
+    }
+
+    #[test]
+    fn cycles_presets_and_classifies_ytdlp_errors() {
+        let mut p = PresetMode::Custom;
+        assert!(p.config().is_none());
+        p = p.cycle_next();
+        assert_eq!(p, PresetMode::Quick);
+        assert_eq!(p.config().unwrap().container, ContainerMode::Mp4);
+        p = p.cycle_next();
+        assert_eq!(p, PresetMode::Music);
+        assert!(p.config().unwrap().prefer_flac);
+        p = p.cycle_next();
+        assert_eq!(p, PresetMode::Archive);
+        assert_eq!(p.config().unwrap().container, ContainerMode::Mkv);
+        assert_eq!(p.cycle_next(), PresetMode::Custom);
+
+        assert_eq!(
+            classify_ytdlp_error("ConnectionResetError(104, 'Connection reset by peer')"),
+            ErrorKind::NetworkReset
+        );
+        assert_eq!(
+            classify_ytdlp_error("Could not copy Chrome cookie database"),
+            ErrorKind::CookieLocked
+        );
+        assert_eq!(
+            classify_ytdlp_error("Sign in to confirm you're not a bot"),
+            ErrorKind::AuthRequired
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: Unable to extract uploader id; please report this issue"),
+            ErrorKind::OutdatedExtractor
+        );
+        assert_eq!(
+            classify_ytdlp_error("Some unrelated disk error"),
+            ErrorKind::Unknown
+        );
     }
 }

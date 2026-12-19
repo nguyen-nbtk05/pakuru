@@ -1,3 +1,4 @@
+pub mod chapter_picker;
 pub mod chrome;
 pub mod folder_picker;
 pub mod framed_input;

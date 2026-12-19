@@ -1,8 +1,8 @@
 [package]
 name = "pakuru"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
-description = "Pakuru any video from YouTube, X, Instagram, Threads & 1800+ sites — Right from your terminal. Paste. Pakuru. Done!"
+description = "Grab any video or audio from YouTube, X, Instagram, TikTok, and 1,800+ sites — no ads, no bloat."
 license = "MIT"
 repository = "https://github.com/nguyen-nbtk05/pakuru"
 keywords = ["video", "downloader", "yt-dlp", "cli", "tui"]

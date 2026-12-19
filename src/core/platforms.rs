@@ -121,10 +121,7 @@ pub fn extract_canonical_media_key(raw_url: &str) -> String {
     let Ok(mut parsed) = Url::parse(trimmed) else {
         return trimmed.trim_end_matches('/').to_ascii_lowercase();
     };
-    let host = parsed
-        .host_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
     let is_yt = host == "youtube.com"
         || host.ends_with(".youtube.com")
         || host == "youtu.be"
@@ -136,7 +133,10 @@ pub fn extract_canonical_media_key(raw_url: &str) -> String {
             let clean_id = id.split('/').next().unwrap_or(id);
             return format!("yt:{clean_id}");
         }
-        if let Some((_, v)) = parsed.query_pairs().find(|(k, v)| k == "v" && !v.is_empty()) {
+        if let Some((_, v)) = parsed
+            .query_pairs()
+            .find(|(k, v)| k == "v" && !v.is_empty())
+        {
             return format!("yt:{v}");
         }
         if let Some(id) = parsed

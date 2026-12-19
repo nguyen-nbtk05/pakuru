@@ -584,7 +584,10 @@ impl AppState {
         }
         if added > 0 {
             let total = self.url_queue.len();
-            self.set_toast(format!("+{added} queued from clipboard ({total} total)"), false);
+            self.set_toast(
+                format!("+{added} queued from clipboard ({total} total)"),
+                false,
+            );
         }
     }
 
@@ -1871,30 +1874,30 @@ impl AppState {
             };
 
             if is_playlist_batch || is_queue_batch || is_chapter_batch {
-                let items: Vec<(String, Option<usize>, String, Option<TimeRange>, Option<String>)> =
-                    if is_playlist_batch {
-                        entries
-                            .into_iter()
-                            .map(|e| (e.target_url, e.playlist_item, e.title, None, None))
-                            .collect()
-                    } else if is_queue_batch {
-                        queue_urls
-                            .into_iter()
-                            .map(|u| {
-                                let label = format!("{} · {u}", detect_platform(&u).label);
-                                (u, None, label, None, None)
-                            })
-                            .collect()
-                    } else {
-                        selected_chapter_jobs
-                            .into_iter()
-                            .map(|(i, ch)| {
-                                let range = ch.to_time_range();
-                                let stem = format!("{:02} - {}", i + 1, ch.title);
-                                (url.clone(), None, ch.title, Some(range), Some(stem))
-                            })
-                            .collect()
-                    };
+                type Item = (String, Option<usize>, String, Option<TimeRange>, Option<String>);
+                let items: Vec<Item> = if is_playlist_batch {
+                    entries
+                        .into_iter()
+                        .map(|e| (e.target_url, e.playlist_item, e.title, None, None))
+                        .collect()
+                } else if is_queue_batch {
+                    queue_urls
+                        .into_iter()
+                        .map(|u| {
+                            let label = format!("{} · {u}", detect_platform(&u).label);
+                            (u, None, label, None, None)
+                        })
+                        .collect()
+                } else {
+                    selected_chapter_jobs
+                        .into_iter()
+                        .map(|(i, ch)| {
+                            let range = ch.to_time_range();
+                            let stem = format!("{:02} - {}", i + 1, ch.title);
+                            (url.clone(), None, ch.title, Some(range), Some(stem))
+                        })
+                        .collect()
+                };
 
                 let mut saved = Vec::with_capacity(items.len());
                 let mut failed = Vec::new();

@@ -78,7 +78,12 @@ struct PassLogGuard {
 impl Drop for PassLogGuard {
     fn drop(&mut self) {
         let base = self.prefix.to_string_lossy();
-        for suffix in ["-0.log", "-0.log.mbtree", "-0.log.temp", "-0.log.mbtree.temp"] {
+        for suffix in [
+            "-0.log",
+            "-0.log.mbtree",
+            "-0.log.temp",
+            "-0.log.mbtree.temp",
+        ] {
             let _ = std::fs::remove_file(format!("{base}{suffix}"));
         }
     }

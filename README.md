@@ -34,6 +34,8 @@ scoop bucket add pakuru https://github.com/nguyen-nbtk05/pakuru
 scoop install pakuru
 ```
 
+If Scoop is not installed, follow the [Scoop installation guide](https://scoop.sh/).
+
 Prebuilt archives and finalized manifests are attached to every release on [GitHub Releases](https://github.com/nguyen-nbtk05/pakuru/releases). To build from source, you need Rust 1.85 or newer:
 
 ```sh

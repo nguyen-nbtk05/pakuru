@@ -1874,7 +1874,13 @@ impl AppState {
             };
 
             if is_playlist_batch || is_queue_batch || is_chapter_batch {
-                type Item = (String, Option<usize>, String, Option<TimeRange>, Option<String>);
+                type Item = (
+                    String,
+                    Option<usize>,
+                    String,
+                    Option<TimeRange>,
+                    Option<String>,
+                );
                 let items: Vec<Item> = if is_playlist_batch {
                     entries
                         .into_iter()

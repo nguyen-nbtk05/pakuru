@@ -1,16 +1,16 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Grab any video or audio from YouTube, X, Instagram, TikTok, and 1,800+ sites from your terminal.",
   "homepage": "https://github.com/nguyen-nbtk05/pakuru",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.3.0/pakuru-v0.3.0-x86_64-pc-windows-msvc.zip",
-      "hash": "78f1d6c44bb3ee732122ce9ad15513b7bcd93cf028949e58b5227ff62b42fae0"
+      "url": "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.4.0/pakuru-v0.4.0-x86_64-pc-windows-msvc.zip",
+      "hash": "7ed53fb6d14bbdd5033d4d0a629d34e95a57ba114c675b38363296c4c4208ba7"
     },
     "arm64": {
-      "url": "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.3.0/pakuru-v0.3.0-aarch64-pc-windows-msvc.zip",
-      "hash": "4f73e58271a2e219066ec4addb447c8d260e4ca6aa0d4b42c73bcc02aab001c4"
+      "url": "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.4.0/pakuru-v0.4.0-aarch64-pc-windows-msvc.zip",
+      "hash": "0728286ea2774ab3ea0893307733501737fdc368ec2f582d53162b5dba217018"
     }
   },
   "bin": "pakuru.exe",

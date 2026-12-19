@@ -1,28 +1,28 @@
 class Pakuru < Formula
   desc "Terminal video & audio downloader built on yt-dlp"
   homepage "https://github.com/nguyen-nbtk05/pakuru"
-  version "0.3.0"
+  version "0.4.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.3.0/pakuru-v0.3.0-aarch64-apple-darwin.tar.gz"
-      sha256 "f0d97836ee617fe82e27a59ec87eab21cb89d30d1ae573611b35ae1e1e18d899"
+      url "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.4.0/pakuru-v0.4.0-aarch64-apple-darwin.tar.gz"
+      sha256 "5e4758ae44adc4e81f2a9eaf6006e5df346bcd10c23707f68fd39af533e35acd"
     end
     on_intel do
-      url "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.3.0/pakuru-v0.3.0-x86_64-apple-darwin.tar.gz"
-      sha256 "0ad24814778374fcb266208927cdda593bb55fb265d1b8e0ec42c019a366131f"
+      url "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.4.0/pakuru-v0.4.0-x86_64-apple-darwin.tar.gz"
+      sha256 "4fe174ab4b1b993c3f55040fda84792fbbbccf126ab9ba1ecbef100fed8d505f"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.3.0/pakuru-v0.3.0-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "d6bdbcee2f5619699d5ba8379e0e65341c752870bf755cb9a7cfc2006d8f27a6"
+      url "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.4.0/pakuru-v0.4.0-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "1982d35eb25daaf28345fa673b289a54e3386bfebb22313021a2dfbfadd59a12"
     end
     on_intel do
-      url "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.3.0/pakuru-v0.3.0-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "d39764b2d7b9422824a33296349ee33d65d83eab690cf7972913e6e65a6b5962"
+      url "https://github.com/nguyen-nbtk05/pakuru/releases/download/v0.4.0/pakuru-v0.4.0-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "1248d41ddf74486b9e0bbd76a288b96086d62cce9b5e5ffdb35a7b5ba61728be"
     end
   end
 
